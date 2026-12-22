@@ -2,7 +2,13 @@ import * as fs from "fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UnreachConfig } from "../../src/lib/config.js";
 import { EntryPointDetector } from "../../src/lib/entry-points.js";
-import { createProject, namesIn, scan, type ProjectFiles } from "./project.js";
+import {
+  createProject,
+  namesIn,
+  reviewReasons,
+  scan,
+  type ProjectFiles,
+} from "./project.js";
 
 const created: string[] = [];
 
@@ -112,6 +118,7 @@ describe("parsing", () => {
 
   it("reads imports from Vue components", async () => {
     const found = await analyze({
+      "node_modules/.keep": "",
       "package.json": { dependencies: { vue: "3", dead: "1" } },
       "src/main.ts": 'import App from "./App.vue"; console.log(App);',
       "src/App.vue":
@@ -266,6 +273,7 @@ describe("entry points", () => {
 describe("packages and configs", () => {
   it("counts packages used by tools, styles, and config files", async () => {
     const found = await analyze({
+      "node_modules/.keep": "",
       "package.json": {
         scripts: { check: "biome check ." },
         devDependencies: {
@@ -307,6 +315,7 @@ describe("packages and configs", () => {
 
   it("does not crash on hostile package names", async () => {
     const found = await analyze({
+      "node_modules/.keep": "",
       "package.json": {
         scripts: { "a(": "x" },
         dependencies: { "a(b": "1", "@(/[": "1" },
@@ -366,5 +375,203 @@ describe("ignore patterns", () => {
       { ignore: { exports: ["**/a.ts"] } },
     );
     expect(found.exports).toEqual([]);
+  });
+});
+
+async function investigate(files: ProjectFiles, config?: UnreachConfig) {
+  const directory = createProject(files);
+  created.push(directory);
+  const result = await scan(directory, config);
+  return { result, sure: namesIn(result), reasons: reviewReasons(result) };
+}
+
+describe("symbols", () => {
+  it("reports code that only unused code needs", async () => {
+    const { result, sure } = await investigate({
+      "src/index.ts": 'import { used } from "./a"; used();',
+      "src/a.ts":
+        'import { deep } from "./b"; export function used() {} export function dead() { helper(); return deep(); } function helper() {}',
+      "src/b.ts": "export function deep() {}",
+    });
+    expect(sure.exports).toEqual(["dead", "deep"]);
+    expect(sure.functions).toEqual(["helper"]);
+    expect(result.unusedExports[1].reason).toBe(
+      "only used by other unused code",
+    );
+  });
+
+  it("follows members of a namespace import", async () => {
+    const { sure } = await investigate({
+      "src/index.ts":
+        'import * as a from "./a"; import * as b from "./b"; import * as c from "./c"; a.one(); console.log(b); const { x } = c; x;',
+      "src/a.ts": "export const one = () => {}; export const two = 2;",
+      "src/b.ts": "export const kept = 1;",
+      "src/c.ts": "export const x = 1; export const y = 2;",
+    });
+    expect(sure.exports).toEqual(["two", "y"]);
+  });
+
+  it("follows members taken from dynamic imports", async () => {
+    const { sure } = await investigate({
+      "src/index.ts":
+        'async function go() { const { a } = await import("./a"); const b = await import("./b"); b.x(); import("./c").then((m) => m.z); (await import("./d")).q; return import("./e"); } go(); const L = lazy(() => import("./f")); console.log(L);',
+      "src/a.ts": "export const a = 1; export const a2 = 1;",
+      "src/b.ts": "export const x = () => 1; export const x2 = 1;",
+      "src/c.ts": "export const z = 1; export const z2 = 1;",
+      "src/d.ts": "export const q = 1; export const q2 = 1;",
+      "src/e.ts": "export const all = 1;",
+      "src/f.ts": "export default 1; export const f2 = 1;",
+    });
+    expect(sure.exports).toEqual(["a2", "x2", "z2", "q2", "f2"]);
+  });
+
+  it("tells shadowed names apart", async () => {
+    const { sure } = await investigate({
+      "src/index.ts":
+        'import { value } from "./a"; import { other } from "./a"; function f(value: number) { const other = 1; return value + other; } f(1);',
+      "src/a.ts": "export const value = 1; export const other = 1;",
+    });
+    expect(sure.imports).toEqual(["value", "other"]);
+  });
+
+  it("does not count recursion or a last write as use", async () => {
+    const { sure } = await investigate({
+      "src/index.ts":
+        "function again() { again(); } let written = 1; written = 2; const loop = () => loop(); let read = 1; read = 2; console.log(read);",
+    });
+    expect(sure.functions).toEqual(["again"]);
+    expect(sure.variables).toEqual(["written", "loop"]);
+  });
+
+  it("keeps an element that is only configured", async () => {
+    const { sure } = await investigate({
+      "src/index.ts":
+        'const element = document.body; element.innerHTML = ""; const settings: any = {}; settings.on = true;',
+    });
+    expect(sure.variables).toEqual([]);
+  });
+
+  it("says when only the export keyword is unused", async () => {
+    const { result } = await investigate({
+      "src/index.ts": 'import { a } from "./a"; a;',
+      "src/a.ts":
+        "export const inner = 1; export const a = inner; export const gone = 1;",
+    });
+    expect(
+      result.unusedExports.map(({ exportName, action }) => [
+        exportName,
+        action,
+      ]),
+    ).toEqual([
+      ["inner", "unexport"],
+      ["gone", "delete"],
+    ]);
+  });
+
+  it("respects @public", async () => {
+    const { sure } = await investigate({
+      "src/index.ts": 'import { a } from "./a"; a;',
+      "src/a.ts":
+        "export const a = 1;\n/** @public */\nexport function api() { return inner(); }\nfunction inner() {}",
+    });
+    expect(sure.exports).toEqual([]);
+    expect(sure.functions).toEqual([]);
+  });
+});
+
+describe("evidence", () => {
+  it("asks for a check instead of guessing", async () => {
+    const { sure, reasons } = await investigate({
+      "src/index.ts":
+        'import { load } from "./loader"; load("x"); new Pool({ file: "src/pool/job.ts" });',
+      "src/loader.ts":
+        'const folder = "plugins"; export const load = (name: string) => import(name + folder);',
+      "src/plugins/a.ts": "export default 1;",
+      "src/pool/job.ts": "export const run = 1;",
+      "src/deployed.ts": "export const main = 1;",
+      "serverless.yml": "functions:\n  a:\n    handler: src/deployed.main",
+      "src/tool.ts": "#!/usr/bin/env node\nconsole.log(1);",
+      "scripts/once.ts": "export const x = 1;",
+      "src/starts.ts": "console.log(1);",
+      "src/really-dead.ts": "export const x = 1;",
+    });
+    expect(sure.files).toEqual(["src/really-dead.ts"]);
+    expect(reasons.sort()).toEqual([
+      "files in scripts are often run by hand or by a tool",
+      "named in serverless.yml",
+      "named in src/index.ts",
+      "runs code and exports nothing, so it may be started directly",
+      "src/loader.ts loads files by a name built at runtime",
+      "starts with #!, so it may be run directly",
+    ]);
+  });
+
+  it("finds packages named in strings, scripts, and pipelines", async () => {
+    const { sure } = await investigate({
+      "package.json": {
+        dependencies: {
+          "pino-pretty": "1",
+          "ts-node": "1",
+          serve: "1",
+          x1: "1",
+        },
+      },
+      "node_modules/x1/package.json": {},
+      "src/index.ts": 'export const t = { target: "pino-pretty" };',
+      "deploy.sh": "npx ts-node src/index.ts",
+      Dockerfile: 'CMD ["serve", "dist"]',
+    });
+    expect(sure.packages).toEqual(["x1"]);
+  });
+
+  it("finds classes that a library adds", async () => {
+    const { sure } = await investigate({
+      "package.json": { dependencies: { nprogress: "1" } },
+      "node_modules/nprogress/package.json": { main: "n.js" },
+      "node_modules/nprogress/n.js": "x = '<div class=\"peg\"></div>'",
+      "src/index.ts": 'import "nprogress"; import "./a.css";',
+      "src/a.css": ".peg{} .dead{}",
+    });
+    expect(sure.classes).toEqual(["dead"]);
+  });
+
+  it("separates what only tests use", async () => {
+    const { result, sure } = await investigate({
+      "src/index.ts": 'import { a } from "./a"; a;',
+      "src/a.ts": "export const a = 1; export const forTests = 1;",
+      "src/a.test.ts": 'import { forTests } from "./a"; forTests;',
+    });
+    expect(sure.exports).toEqual([]);
+    expect(result.unusedExports).toMatchObject([
+      {
+        exportName: "forTests",
+        confidence: "review",
+        reason: "only tests use it",
+      },
+    ]);
+  });
+
+  it("does not blame code behind a doubtful file", async () => {
+    const { sure } = await investigate({
+      "src/index.ts": "export {};",
+      "scripts/seed.ts": 'import { rows } from "../src/rows"; rows;',
+      "src/rows.ts": "export const rows = 1;",
+    });
+    expect(sure.files).toEqual([]);
+  });
+});
+
+describe("project files", () => {
+  it("skips what Git ignores but follows imports into it", async () => {
+    const { sure } = await investigate({
+      ".gitignore": "generated/\n*.local.ts",
+      "src/index.ts": 'import { client } from "./generated/client"; client;',
+      "src/generated/client.ts":
+        'import { shared } from "../shared"; export const client = shared; export const extra = 1;',
+      "src/shared.ts": "export const shared = 1;",
+      "src/notes.local.ts": "export const x = 1;",
+    });
+    expect(sure.files).toEqual([]);
+    expect(sure.exports).toEqual([]);
   });
 });

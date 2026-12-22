@@ -1,10 +1,6 @@
 import chalk from "chalk";
 import { createCommand, parseArgs } from "./cli/args.js";
 import { runWithExit } from "./cli/handler.js";
-import {
-  convertToScanOptions,
-  showInteractiveMenu,
-} from "./cli/interactive.js";
 import { showHomePage } from "./cli/ui.js";
 
 async function main(): Promise<void> {
@@ -30,6 +26,8 @@ async function main(): Promise<void> {
     process.exitCode = 1;
     return;
   }
+  const { convertToScanOptions, showInteractiveMenu } =
+    await import("./cli/interactive.js");
   const answers = await showInteractiveMenu(args.cwd);
   await runWithExit({ ...args, ...convertToScanOptions(answers) });
 }

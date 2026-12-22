@@ -40,7 +40,24 @@ export async function scan(
   return withRelativePaths(result, directory);
 }
 
-export function namesIn(result: ScanResult) {
+function isSure(item: { confidence?: string }): boolean {
+  return item.confidence !== "review";
+}
+
+export function reviewReasons(result: ScanResult): string[] {
+  return Object.values(result)
+    .flat()
+    .filter((item) => item.confidence === "review")
+    .map((item) => item.reason);
+}
+
+export function namesIn(all: ScanResult) {
+  const result = Object.fromEntries(
+    Object.entries(all).map(([category, items]) => [
+      category,
+      items.filter(isSure),
+    ]),
+  ) as unknown as ScanResult;
   return {
     packages: result.unusedPackages.map((item) => item.name),
     imports: result.unusedImports.map((item) => item.importName),

@@ -10,6 +10,7 @@ function typedPackageName(name: string): string {
 export function findUnusedPackages(
   cwd: string,
   usedPackages: Set<string>,
+  reasonToCheck: (name: string) => string | null = () => null,
 ): UnusedPackage[] {
   const packageJson = readJson(path.join(cwd, "package.json"));
   const dependencies: Record<string, string> = {
@@ -26,5 +27,10 @@ export function findUnusedPackages(
       if (!name.startsWith("@types/")) return true;
       return !hasTypeScript && !usedPackages.has(typedPackageName(name));
     })
-    .map(([name, version]) => ({ name, version }));
+    .map(([name, version]) => {
+      const reason = reasonToCheck(name);
+      return reason
+        ? { name, version, confidence: "review", reason }
+        : { name, version, confidence: "high" };
+    });
 }

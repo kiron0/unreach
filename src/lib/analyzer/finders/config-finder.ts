@@ -2,8 +2,6 @@ import * as fs from "fs";
 import * as path from "path";
 import type { UnusedConfig } from "../../../types/index.js";
 import { readJson, readJsonWithComments } from "../../../utils/json.js";
-import type { DependencyGraph } from "../../graph.js";
-import { checkForDecorators } from "../utils.js";
 
 const KNOWN_FIELDS = new Set([
   "name",
@@ -114,8 +112,7 @@ function findUnusedPackageFields(
 function findUnusedCompilerOptions(
   filePath: string,
   tsconfig: Record<string, any>,
-  graph: DependencyGraph,
-  reachableFiles: Set<string>,
+  hasDecorators: boolean,
 ): UnusedConfig[] {
   const unused: string[] = [];
   const options: Record<string, unknown> = tsconfig.compilerOptions ?? {};
@@ -131,10 +128,7 @@ function findUnusedCompilerOptions(
     }
   }
   for (const option of ["experimentalDecorators", "emitDecoratorMetadata"]) {
-    if (
-      options[option] === true &&
-      !checkForDecorators(graph, reachableFiles)
-    ) {
+    if (options[option] === true && !hasDecorators) {
       unused.push(`compilerOptions.${option}`);
     }
   }
@@ -153,8 +147,7 @@ function findUnusedCompilerOptions(
 
 export function findUnusedConfigs(
   cwd: string,
-  graph: DependencyGraph,
-  reachableFiles: Set<string>,
+  hasDecorators: boolean,
   usedPackages: Set<string>,
 ): UnusedConfig[] {
   const unused: UnusedConfig[] = [];
@@ -169,12 +162,7 @@ export function findUnusedConfigs(
   const tsconfig = readJsonWithComments(tsconfigPath);
   if (tsconfig) {
     unused.push(
-      ...findUnusedCompilerOptions(
-        tsconfigPath,
-        tsconfig,
-        graph,
-        reachableFiles,
-      ),
+      ...findUnusedCompilerOptions(tsconfigPath, tsconfig, hasDecorators),
     );
   }
 
@@ -189,5 +177,5 @@ export function findUnusedConfigs(
       unused.push({ file: configPath, configKey: "file" });
     }
   }
-  return unused;
+  return unused.map((item) => ({ ...item, confidence: "high" }));
 }

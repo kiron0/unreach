@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### New engine
+
+- Files are read by a native parser, on several cores in large projects. A project with 3,000 files takes 0.9 seconds instead of 16, and 0.3 seconds when nothing changed.
+- Names are matched to their declaration, so two things with the same name are told apart.
+- Use is followed from one declaration to the next. Code that only unused code needs is listed too.
+- Only the members you use count for `import * as` and for dynamic imports.
+- Every suspect is checked against config files, pipelines, strings, and installed packages. Doubtful items are listed apart, with a reason.
+- Exports that are still used in their own file say so.
+- `/** @public */` keeps an export.
+- Files that Git ignores are skipped, unless your code imports them.
+- Reports have `confidence`, `reason`, and `action` fields. CSV and TSV have two new columns.
+- TypeScript is no longer installed with the package.
+
 ### Results are correct
 
 - `export const`, `export function`, and `export class` are now checked. Before, only `export { name }` was.
@@ -39,9 +52,9 @@
 
 ### Changed
 
-- Node.js 20.12 or newer is required.
+- Node.js 20.19 or newer, or 22.12 or newer, is required.
 - The package is ES modules only.
 - `--quiet` hides the results. Use it with `--export`.
 - An unused default export is listed as `default`, with its local name next to it.
 - Exports, imports, and types in a file that is unused are not listed separately.
-- "Safe to remove: yes" is gone. Every result needs a review.
+- "Safe to remove: yes" is gone.

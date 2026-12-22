@@ -8,6 +8,8 @@ export const REPORT_STYLES = `
     main { max-width: 1040px; margin: 0 auto; padding: 48px 24px 96px; }
     h1 { margin: 0; font-size: 32px; line-height: 40px; font-weight: 500; letter-spacing: -0.02em; }
     h2 { margin: 48px 0 12px; font-size: 20px; line-height: 28px; font-weight: 500; }
+    h3 { margin: 24px 0 8px; font-size: 16px; line-height: 24px; font-weight: 500; }
+    small { display: block; color: var(--muted); font-size: 13px; line-height: 20px; }
     p { margin: 8px 0 0; color: var(--muted); }
     nav ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0 32px; margin: 32px 0 0; padding: 0; list-style: none; }
     nav a { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); color: inherit; text-decoration: none; font-variant-numeric: tabular-nums; }

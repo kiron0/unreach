@@ -1,8 +1,9 @@
-import fg from "fast-glob";
 import * as fs from "fs";
 import * as path from "path";
 import { escapeRegExp } from "../../utils/glob.js";
 import { readJson } from "../../utils/json.js";
+import type { DependencyGraph } from "../graph.js";
+import { readManifest } from "./installed-packages.js";
 
 const TOOL_CONFIG_PATTERNS = [
   "*.config.{js,ts,mjs,cjs,mts,cts,json}",
@@ -34,6 +35,10 @@ const METADATA_FIELDS = new Set([
 const PLUGIN_NAME =
   /(?:^|\/)(eslint|babel|prettier|stylelint|postcss|commitlint|rollup|vite|semantic-release|remark|rehype|tailwindcss)-(?:plugin|config|preset|parser)(?:-(.+))?$/;
 const CONFIG_NAMES: Record<string, string> = { tailwindcss: "tailwind" };
+const FRAMEWORK_HELPERS: Record<string, string[]> = {
+  sharp: ["next", "astro", "nuxt", "gatsby"],
+  "@swc/helpers": ["next", "@swc/core"],
+};
 const TOOL_COMPANIONS: Array<[RegExp, string]> = [
   [/^@vitest\//, "vitest"],
   [/^(?:react-dom|@next\/)/, "next"],
@@ -44,22 +49,10 @@ export function mentions(text: string, name: string): boolean {
   return new RegExp(`(?<![\\w@/.-])${escapeRegExp(name)}(?![\\w-])`).test(text);
 }
 
-function readConfigTexts(cwd: string): string {
-  const files = fg.sync(TOOL_CONFIG_PATTERNS, {
-    cwd,
-    absolute: true,
-    dot: true,
-    suppressErrors: true,
-    ignore: ["package-lock.json"],
-  });
-  return files
-    .map((file) => {
-      try {
-        return `${path.basename(file)}\n${fs.readFileSync(file, "utf-8")}`;
-      } catch {
-        return "";
-      }
-    })
+function readConfigTexts(graph: DependencyGraph): string {
+  return graph.files
+    .match(TOOL_CONFIG_PATTERNS)
+    .map((file) => `${path.posix.basename(file)}\n${graph.readText(file)}`)
     .join("\n");
 }
 
@@ -76,10 +69,7 @@ function addInstalledRelations(
   usedPackages: Set<string>,
 ): void {
   const manifests = new Map(
-    declared.map((name) => [
-      name,
-      readJson(path.join(cwd, "node_modules", name, "package.json")),
-    ]),
+    declared.map((name) => [name, readManifest(cwd, name)]),
   );
 
   for (const [name, manifest] of manifests) {
@@ -104,11 +94,11 @@ function addInstalledRelations(
   }
 }
 
-export function markBuildToolsAndConfigs(
-  cwd: string,
+export function markToolPackages(
+  graph: DependencyGraph,
   usedPackages: Set<string>,
-  reachableFiles: Set<string>,
 ): void {
+  const cwd = graph.files.root;
   const packageJson = readJson(path.join(cwd, "package.json"));
   if (!packageJson) return;
 
@@ -125,7 +115,7 @@ export function markBuildToolsAndConfigs(
       ),
     ),
   );
-  const configText = readConfigTexts(cwd);
+  const configText = readConfigTexts(graph);
   const searchable = `${scriptText}\n${manifestText}\n${configText}`;
 
   for (const name of declared) {
@@ -143,6 +133,7 @@ export function markBuildToolsAndConfigs(
         (mentions(scriptText, scope[1]) || mentions(scriptText, scope[2]))) ||
       (name === "babel-plugin-react-compiler" &&
         /\breactCompiler\b/.test(configText)) ||
+      FRAMEWORK_HELPERS[name]?.some((host) => declared.includes(host)) ||
       TOOL_COMPANIONS.some(
         ([pattern, tool]) => pattern.test(name) && declared.includes(tool),
       )
@@ -151,16 +142,26 @@ export function markBuildToolsAndConfigs(
     }
   }
 
-  const tsconfigPath = path.join(cwd, "tsconfig.json");
   if (
     /\b(?:tsc|tsup|typescript)\b/.test(scriptText) ||
-    fs.existsSync(tsconfigPath)
+    fs.existsSync(path.join(cwd, "tsconfig.json"))
   ) {
     usedPackages.add("typescript");
-    if (fs.existsSync(tsconfigPath)) reachableFiles.add(tsconfigPath);
   }
 
   addInstalledRelations(cwd, declared, scriptText, usedPackages);
+}
+
+export function findDependent(
+  cwd: string,
+  name: string,
+  usedPackages: Set<string>,
+): string | null {
+  for (const host of usedPackages) {
+    const manifest = readManifest(cwd, host);
+    if (manifest?.dependencies && name in manifest.dependencies) return host;
+  }
+  return null;
 }
 
 export function markPeersOfUsedPackages(

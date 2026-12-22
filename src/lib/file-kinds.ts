@@ -62,15 +62,6 @@ export const BUILD_DIRECTORIES = [
   "reports",
 ];
 
-export const ALWAYS_IGNORED = [
-  "**/node_modules/**",
-  "**/.git/**",
-  "**/.svn/**",
-  "**/.hg/**",
-  "**/.unreach/**",
-  "**/.vitepress/cache/**",
-];
-
 export const DEFAULT_TEST_PATTERNS = [
   "**/*.test.{ts,tsx,js,jsx}",
   "**/*.spec.{ts,tsx,js,jsx}",
@@ -80,10 +71,6 @@ export const DEFAULT_TEST_PATTERNS = [
   "**/test/**",
   "**/tests/**",
 ];
-
-export function toGlob(extensions: string[]): string {
-  return `**/*.{${extensions.map((ext) => ext.slice(1)).join(",")}}`;
-}
 
 export function extensionOf(filePath: string): string {
   return path.extname(filePath.split(/[?#]/)[0]).toLowerCase();

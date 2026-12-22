@@ -14,7 +14,7 @@ A small example is worth more than a long description.
 
 ## Set up the project
 
-You need Node.js 20.12 or newer.
+You need Node.js 20.19 or newer, or 22.12 or newer.
 
 ```bash
 git clone https://github.com/kiron0/unreach.git
@@ -33,17 +33,19 @@ node dist/cli.js scan ../some-project
 
 ## Find your way around
 
-| Path                       | What is there                              |
-| -------------------------- | ------------------------------------------ |
-| `src/cli.ts`               | The command                                |
-| `src/cli`                  | Options, output, and running a scan        |
-| `src/lib/entry-points.ts`  | Finding where a project starts             |
-| `src/lib/parser.ts`        | Reading one file                           |
-| `src/lib/resolver.ts`      | Turning an import into a file              |
-| `src/lib/graph.ts`         | The map of all files                       |
-| `src/lib/analyzer`         | Walking the map                            |
-| `src/lib/analyzer/finders` | One file for each check                    |
-| `tests/regression`         | Small projects with their expected results |
+| Path                           | What is there                               |
+| ------------------------------ | ------------------------------------------- |
+| `src/cli.ts`                   | The command                                 |
+| `src/cli`                      | Options, output, and running a scan         |
+| `src/lib/project-files.ts`     | Listing the files of a project              |
+| `src/lib/entry-points.ts`      | Finding where a project starts              |
+| `src/lib/module-reader.ts`     | What one file declares, imports, and uses   |
+| `src/lib/scope.ts`             | Matching each name to its declaration       |
+| `src/lib/resolver.ts`          | Turning an import into a file               |
+| `src/lib/analyzer/liveness.ts` | Following use from file to file             |
+| `src/lib/analyzer/evidence.ts` | Looking for reasons a suspect may be in use |
+| `src/lib/analyzer/findings.ts` | Turning what is left into results           |
+| `tests/regression`             | Small projects with their expected results  |
 
 ## Send a change
 
@@ -51,7 +53,7 @@ node dist/cli.js scan ../some-project
 2. Run `npm test` and `npm run typecheck`.
 3. Open a pull request that says what was wrong and what changed.
 
-When a rule is unsure, it should keep quiet. Missing an unused item is a smaller problem than listing one that is in use.
+When a rule is unsure, give the result a `reason` and mark it for review. A wrong result in the main list is worse than a missing one.
 
 ## Change these docs
 

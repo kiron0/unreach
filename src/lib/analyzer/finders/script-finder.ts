@@ -1,9 +1,8 @@
-import fg from "fast-glob";
-import * as fs from "fs";
 import * as path from "path";
 import type { UnusedScript } from "../../../types/index.js";
 import { escapeRegExp } from "../../../utils/glob.js";
 import { readJson } from "../../../utils/json.js";
+import type { DependencyGraph } from "../../graph.js";
 import { mentions } from "../build-tools.js";
 
 const CONVENTIONAL_SCRIPTS = new Set([
@@ -48,24 +47,6 @@ const CALLER_PATTERNS = [
   "*.md",
 ];
 
-function readCallers(cwd: string): string {
-  return fg
-    .sync(CALLER_PATTERNS, {
-      cwd,
-      absolute: true,
-      dot: true,
-      suppressErrors: true,
-    })
-    .map((file) => {
-      try {
-        return fs.readFileSync(file, "utf-8");
-      } catch {
-        return "";
-      }
-    })
-    .join("\n");
-}
-
 function isInvokedIn(text: string, scriptName: string): boolean {
   const escaped = escapeRegExp(scriptName);
   return new RegExp(
@@ -74,15 +55,18 @@ function isInvokedIn(text: string, scriptName: string): boolean {
 }
 
 export function findUnusedScripts(
-  cwd: string,
+  graph: DependencyGraph,
   usedPackages: Set<string>,
 ): UnusedScript[] {
-  const packageJson = readJson(path.join(cwd, "package.json"));
+  const packageJson = readJson(path.join(graph.files.root, "package.json"));
   const scripts: Record<string, string> = packageJson?.scripts ?? {};
   const names = Object.keys(scripts);
   if (names.length === 0) return [];
 
-  const callers = readCallers(cwd);
+  const callers = graph.files
+    .match(CALLER_PATTERNS)
+    .map((file) => graph.readText(file))
+    .join("\n");
   const runsUsedPackage = (command: string): boolean =>
     Array.from(usedPackages).some((name) => mentions(command, name));
   return names
@@ -103,5 +87,9 @@ export function findUnusedScripts(
         .join("\n");
       return !isInvokedIn(`${otherCommands}\n${callers}`, name);
     })
-    .map((scriptName) => ({ scriptName }));
+    .map((scriptName) => ({
+      scriptName,
+      confidence: "review",
+      reason: "you may run it by hand",
+    }));
 }

@@ -1,8 +1,8 @@
 import * as fs from "fs";
 import Module from "module";
 import * as path from "path";
-import ts from "typescript";
 import { matchesName, matchesPath } from "../utils/glob.js";
+import { toCommonJs } from "./config-source.js";
 import { DEFAULT_TEST_PATTERNS } from "./file-kinds.js";
 
 export interface UnreachConfig {
@@ -59,15 +59,6 @@ const CONFIG_FILES = ["unreach.config.js", "unreach.config.ts"];
 
 function evaluateConfig(configPath: string): unknown {
   const source = fs.readFileSync(configPath, "utf-8").replace(/^\uFEFF/, "");
-  const { outputText } = ts.transpileModule(source, {
-    fileName: configPath,
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-      esModuleInterop: true,
-      allowJs: true,
-    },
-  });
   const configModule = new Module(configPath) as Module & {
     paths: string[];
     _compile(code: string, filename: string): void;
@@ -76,7 +67,7 @@ function evaluateConfig(configPath: string): unknown {
   configModule.paths = (
     Module as unknown as { _nodeModulePaths(from: string): string[] }
   )._nodeModulePaths(path.dirname(configPath));
-  configModule._compile(outputText, configPath);
+  configModule._compile(toCommonJs(configPath, source), configPath);
 
   const exported = configModule.exports;
   return exported?.default !== undefined ? exported.default : exported;

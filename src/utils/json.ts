@@ -1,24 +1,45 @@
 import * as fs from "fs";
-import ts from "typescript";
 
-export function readJson(filePath: string): Record<string, any> | null {
+const STRING_OR_COMMENT = /"(?:[^"\\]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
+const STRING_OR_TRAILING_COMMA = /"(?:[^"\\]|\\.)*"|,(?=\s*[}\]])/g;
+
+function keepStrings(match: string): string {
+  return match.startsWith('"') ? match : "";
+}
+
+function toObject(text: string): Record<string, any> | null {
   try {
-    const content = fs.readFileSync(filePath, "utf-8").replace(/^\uFEFF/, "");
-    const parsed = JSON.parse(content);
+    const parsed = JSON.parse(text);
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
     return null;
   }
 }
 
-export function readJsonWithComments(
-  filePath: string,
-): Record<string, any> | null {
+function readText(filePath: string): string | null {
   try {
-    const content = fs.readFileSync(filePath, "utf-8");
-    const { config } = ts.parseConfigFileTextToJson(filePath, content);
-    return config && typeof config === "object" ? config : null;
+    return fs.readFileSync(filePath, "utf-8").replace(/^\uFEFF/, "");
   } catch {
     return null;
   }
+}
+
+export function readJson(filePath: string): Record<string, any> | null {
+  const text = readText(filePath);
+  return text === null ? null : toObject(text);
+}
+
+export function readJsonWithComments(
+  filePath: string,
+): Record<string, any> | null {
+  const text = readText(filePath);
+  if (text === null) return null;
+  return (
+    toObject(text) ??
+    toObject(
+      text
+        .replace(STRING_OR_COMMENT, keepStrings)
+        .replace(STRING_OR_TRAILING_COMMA, keepStrings),
+    )
+  );
 }

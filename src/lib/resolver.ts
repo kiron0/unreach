@@ -1,20 +1,9 @@
-import fg from "fast-glob";
 import * as fs from "fs";
 import * as path from "path";
-import ts from "typescript";
+import { matchesPath } from "../utils/glob.js";
 import { readJson } from "../utils/json.js";
-import {
-  ALWAYS_IGNORED,
-  COMPONENT_EXTENSIONS,
-  SCRIPT_EXTENSIONS,
-} from "./file-kinds.js";
-
-interface PathAlias {
-  prefix: string;
-  suffix: string;
-  isExact: boolean;
-  targets: string[];
-}
+import { COMPONENT_EXTENSIONS, SCRIPT_EXTENSIONS } from "./file-kinds.js";
+import { readPathAliases, type PathAlias } from "./tsconfig.js";
 
 const SOURCE_EXTENSIONS_FOR: Record<string, string[]> = {
   ".js": [".ts", ".tsx", ".jsx"],
@@ -23,41 +12,6 @@ const SOURCE_EXTENSIONS_FOR: Record<string, string[]> = {
   ".cjs": [".cts"],
 };
 const RESOLVED_EXTENSIONS = [...SCRIPT_EXTENSIONS, ...COMPONENT_EXTENSIONS];
-
-export function findWorkspaceDirectories(cwd: string): string[] {
-  const packageJson = readJson(path.join(cwd, "package.json"));
-  const declared = Array.isArray(packageJson?.workspaces)
-    ? packageJson.workspaces
-    : packageJson?.workspaces?.packages;
-  const patterns: string[] = Array.isArray(declared)
-    ? declared.filter((pattern) => typeof pattern === "string")
-    : [];
-
-  try {
-    const content = fs.readFileSync(
-      path.join(cwd, "pnpm-workspace.yaml"),
-      "utf-8",
-    );
-    const block = content.match(/^packages:\s*\n((?:\s+-.*\n?|\s*#.*\n)*)/m);
-    for (const match of (block?.[1] ?? "").matchAll(
-      /^\s+-\s*["']?([^"'#\n]+?)["']?\s*(?:#.*)?$/gm,
-    )) {
-      patterns.push(match[1]);
-    }
-  } catch {}
-
-  if (patterns.length === 0) return [];
-  return fg
-    .sync(
-      patterns.map((pattern) =>
-        pattern.startsWith("!")
-          ? pattern
-          : `${pattern.replace(/\/+$/, "")}/package.json`,
-      ),
-      { cwd, absolute: true, ignore: ALWAYS_IGNORED },
-    )
-    .map((file) => path.dirname(path.normalize(file)));
-}
 
 export class ModuleResolver {
   private readonly cache = new Map<string, string | null>();
@@ -68,8 +22,9 @@ export class ModuleResolver {
   constructor(
     private readonly cwd: string,
     private readonly hasNode: (filePath: string) => boolean,
+    workspaceDirectories: string[],
   ) {
-    for (const directory of findWorkspaceDirectories(cwd)) {
+    for (const directory of workspaceDirectories) {
       const name = readJson(path.join(directory, "package.json"))?.name;
       if (typeof name === "string") this.workspaces.set(name, directory);
     }
@@ -118,6 +73,24 @@ export class ModuleResolver {
       importPath.startsWith("/") ||
       this.matchAliases(importPath, fromFile, false).length > 0
     );
+  }
+
+  expandPattern(
+    pattern: string,
+    fromFile: string,
+    files: Iterable<string>,
+  ): string[] {
+    const glob = pattern.replace(/\$\{[^}]*\}/g, "**").replace(/^\/+/, "/");
+    const bases = glob.startsWith("__dirname")
+      ? [path.join(path.dirname(fromFile), glob.slice("__dirname".length))]
+      : this.candidates(glob, fromFile);
+    const patterns = bases.map(
+      (base) => `${base.split(path.sep).join("/")}{,.*,/index.*}`,
+    );
+    return Array.from(files).filter((file) => {
+      const normalized = file.split(path.sep).join("/");
+      return patterns.some((candidate) => matchesPath(normalized, candidate));
+    });
   }
 
   private candidates(importPath: string, fromFile: string): string[] {
@@ -258,7 +231,7 @@ export class ModuleResolver {
       .find((candidate) => fs.existsSync(candidate));
 
     let aliases: PathAlias[] = [];
-    if (configPath) aliases = this.readAliases(configPath);
+    if (configPath) aliases = readPathAliases(configPath);
     if (
       aliases.length === 0 &&
       isInsideProject &&
@@ -267,52 +240,6 @@ export class ModuleResolver {
       aliases = this.aliasesFor(path.dirname(directory));
     }
     this.aliasesByDirectory.set(directory, aliases);
-    return aliases;
-  }
-
-  private readAliases(configPath: string, isReference = false): PathAlias[] {
-    const { config } = ts.readConfigFile(configPath, ts.sys.readFile);
-    if (!config) return [];
-    const directory = path.dirname(configPath);
-    const { options } = ts.parseJsonConfigFileContent(
-      config,
-      { ...ts.sys, readDirectory: () => [] },
-      directory,
-    );
-    const pathsBase =
-      options.baseUrl ?? (options.pathsBasePath as string) ?? directory;
-
-    const aliases: PathAlias[] = Object.entries(options.paths ?? {}).map(
-      ([pattern, targets]) => {
-        const [prefix, suffix] = pattern.split("*");
-        return {
-          prefix,
-          suffix: suffix ?? "",
-          isExact: suffix === undefined,
-          targets: targets.map((target) => path.resolve(pathsBase, target)),
-        };
-      },
-    );
-    if (options.baseUrl) {
-      aliases.push({
-        prefix: "",
-        suffix: "",
-        isExact: false,
-        targets: [path.join(options.baseUrl, "*")],
-      });
-    }
-    if (aliases.length === 0 && !isReference) {
-      for (const reference of config.references ?? []) {
-        if (typeof reference?.path !== "string") continue;
-        const target = path.resolve(directory, reference.path);
-        const file = target.endsWith(".json")
-          ? target
-          : path.join(target, "tsconfig.json");
-        if (path.dirname(file) === directory && fs.existsSync(file)) {
-          aliases.push(...this.readAliases(file, true));
-        }
-      }
-    }
     return aliases;
   }
 }

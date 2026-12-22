@@ -1,142 +1,144 @@
+import * as fs from "fs";
+import * as path from "path";
 import type { ScanResult } from "../../types/index.js";
 import type { UnreachConfig } from "../config.js";
 import { ConfigLoader } from "../config.js";
 import { DependencyGraph } from "../graph.js";
 import {
-  markBuildToolsAndConfigs,
+  findDependent,
   markPeersOfUsedPackages,
+  markToolPackages,
 } from "./build-tools.js";
-import {
-  findUnusedAssets,
-  findUnusedConfigs,
-  findUnusedCSSClasses,
-  findUnusedExports,
-  findUnusedFiles,
-  findUnusedFunctions,
-  findUnusedImports,
-  findUnusedPackages,
-  findUnusedScripts,
-  findUnusedTypes,
-  findUnusedVariables,
-} from "./finders/index.js";
+import { Evidence } from "./evidence.js";
+import { findUnusedAssets } from "./finders/asset-finder.js";
+import { findUnusedConfigs } from "./finders/config-finder.js";
+import { findUnusedCSSClasses } from "./finders/css-finder.js";
+import { findUnusedPackages } from "./finders/package-finder.js";
+import { findUnusedScripts } from "./finders/script-finder.js";
+import { CodeInspector } from "./findings.js";
 import { applyIgnores } from "./ignore-filter.js";
-import {
-  createReachabilityState,
-  type ReachabilityState,
-} from "./reachability-state.js";
-import { markAllReachable } from "./reachability.js";
+import { Liveness } from "./liveness.js";
 import { extractPackageName } from "./utils.js";
 
 export class ReachabilityAnalyzer {
-  private readonly graph: DependencyGraph;
-  private readonly cwd: string;
   private readonly config: UnreachConfig | null;
   private readonly configLoader: ConfigLoader;
-  private state: ReachabilityState = createReachabilityState();
 
   constructor(
-    graph: DependencyGraph,
-    cwd: string = process.cwd(),
+    private readonly graph: DependencyGraph,
+    private readonly cwd: string = process.cwd(),
     config?: UnreachConfig,
   ) {
-    this.graph = graph;
-    this.cwd = cwd;
     this.config = config ?? null;
     this.configLoader = new ConfigLoader(cwd);
   }
 
   analyze(): ScanResult {
-    this.state = createReachabilityState();
-    const { graph, cwd, state } = this;
+    const { graph, cwd } = this;
     const rules = this.config?.rules;
+    const isOn = (rule: keyof NonNullable<typeof rules>) =>
+      rules?.[rule] !== false;
 
-    markBuildToolsAndConfigs(cwd, state.usedPackages, state.reachableFiles);
-    markAllReachable(graph, state);
-    this.markPackagesUsedByLanguage();
-    markPeersOfUsedPackages(cwd, state.usedPackages);
+    const liveness = new Liveness(graph);
+    liveness.startFromEntries();
+    this.keepIgnoredExports(liveness);
+    liveness.startFromTests();
+    const loaded = [
+      ...Array.from(liveness.reachedFiles(), (file) => graph.getNode(file)!),
+      ...graph.getTestNodes().values(),
+    ];
 
-    const unusedFiles = findUnusedFiles(graph, state.reachableFiles);
-    const deadFiles = new Set(unusedFiles.map(({ file }) => file));
-    const run = <T extends object>(
-      isEnabled: boolean | undefined,
-      find: () => T[],
-    ): T[] =>
-      isEnabled === false
-        ? []
-        : find().filter((item) => {
-            const { file } = item as { file?: string };
-            return !file || !deadFiles.has(file);
-          });
+    let evidence: Evidence | null = null;
+    const askEvidence = () => (evidence ??= new Evidence(graph, liveness));
+
+    const usedPackages = this.findUsedPackages(liveness);
+    const unusedPackages = isOn("unusedPackages")
+      ? this.findPackages(usedPackages, askEvidence)
+      : [];
+    const code = new CodeInspector(graph, liveness, askEvidence).inspect();
 
     const result: ScanResult = {
-      unusedPackages: run(rules?.unusedPackages, () =>
-        findUnusedPackages(cwd, state.usedPackages),
-      ),
-      unusedImports: run(rules?.unusedImports, () =>
-        findUnusedImports(
-          graph,
-          state.reachableFiles,
-          state.usedImports,
-          state.importedSymbols,
-        ),
-      ),
-      unusedExports: run(rules?.unusedExports, () =>
-        findUnusedExports(graph, state.reachableExports),
-      ),
-      unusedFunctions: run(rules?.unusedFunctions, () =>
-        findUnusedFunctions(
-          graph,
-          state.reachableFunctions,
-          state.reachableExports,
-        ),
-      ),
-      unusedVariables: run(rules?.unusedVariables, () =>
-        findUnusedVariables(
-          graph,
-          state.reachableFiles,
-          state.reachableVariables,
-        ),
-      ),
-      unusedFiles: rules?.unusedFiles === false ? [] : unusedFiles,
-      unusedConfigs: run(rules?.unusedConfigs, () =>
-        findUnusedConfigs(cwd, graph, state.reachableFiles, state.usedPackages),
-      ),
-      unusedScripts: run(rules?.unusedScripts, () =>
-        findUnusedScripts(cwd, state.usedPackages),
-      ),
-      unusedTypes: run(rules?.unusedTypes, () =>
-        findUnusedTypes(
-          graph,
-          state.reachableFiles,
-          state.usedTypes,
-          state.reachableExports,
-        ),
-      ),
-      unusedCSSClasses: run(rules?.unusedCSSClasses, () =>
-        findUnusedCSSClasses(graph, state.usedCSSClasses),
-      ),
-      unusedAssets: run(rules?.unusedAssets, () =>
-        findUnusedAssets(graph, state.usedAssets),
-      ),
+      unusedPackages,
+      unusedImports: isOn("unusedImports") ? code.unusedImports : [],
+      unusedExports: isOn("unusedExports") ? code.unusedExports : [],
+      unusedFunctions: isOn("unusedFunctions") ? code.unusedFunctions : [],
+      unusedVariables: isOn("unusedVariables") ? code.unusedVariables : [],
+      unusedFiles: isOn("unusedFiles") ? code.unusedFiles : [],
+      unusedConfigs: isOn("unusedConfigs")
+        ? findUnusedConfigs(
+            cwd,
+            loaded.some((node) => node.hasDecorators),
+            usedPackages,
+          )
+        : [],
+      unusedScripts: isOn("unusedScripts")
+        ? findUnusedScripts(graph, usedPackages)
+        : [],
+      unusedTypes: isOn("unusedTypes") ? code.unusedTypes : [],
+      unusedCSSClasses: isOn("unusedCSSClasses")
+        ? findUnusedCSSClasses(graph, loaded, usedPackages)
+        : [],
+      unusedAssets: isOn("unusedAssets") ? findUnusedAssets(graph, loaded) : [],
     };
-
     return applyIgnores(result, this.config, this.configLoader);
   }
 
-  private markPackagesUsedByLanguage(): void {
-    const { usedPackages } = this.state;
-    if (this.graph.getAllFiles().some((file) => /\.[cm]?tsx?$/.test(file))) {
-      usedPackages.add("typescript");
-    }
-    for (const sheet of this.graph.getStyleSheets().values()) {
-      for (const importPath of sheet.packages) {
-        const packageName = extractPackageName(importPath);
-        if (packageName) usedPackages.add(packageName);
+  private keepIgnoredExports(liveness: Liveness): void {
+    const patterns = this.config?.ignore?.exports ?? [];
+    if (patterns.length === 0) return;
+    for (const [file, node] of this.graph.getNodes()) {
+      if (!liveness.fileStage(file)) continue;
+      const isFileIgnored = this.configLoader.shouldExcludeFile(file, patterns);
+      for (const name of node.exports.keys()) {
+        if (
+          isFileIgnored ||
+          this.configLoader.matchesIgnorePattern(name, patterns)
+        ) {
+          liveness.keepExport(file, name);
+        }
       }
     }
   }
 
+  private findUsedPackages(liveness: Liveness): Set<string> {
+    const { graph, cwd } = this;
+    const used = new Set(liveness.packages);
+    markToolPackages(graph, used);
+    if (graph.getAllFiles().some((file) => /\.[cm]?tsx?$/.test(file))) {
+      used.add("typescript");
+    }
+    for (const sheet of graph.getStyleSheets().values()) {
+      for (const importPath of sheet.packages) {
+        const name = extractPackageName(importPath);
+        if (name) used.add(name);
+      }
+    }
+    markPeersOfUsedPackages(cwd, used);
+    return used;
+  }
+
+  private findPackages(
+    usedPackages: Set<string>,
+    askEvidence: () => Evidence,
+  ): ScanResult["unusedPackages"] {
+    const suspects = findUnusedPackages(this.cwd, usedPackages);
+    if (suspects.length === 0) return [];
+    for (const { name } of suspects) {
+      if (askEvidence().forPackage(name)) usedPackages.add(name);
+    }
+    markPeersOfUsedPackages(this.cwd, usedPackages);
+
+    const isInstalled = fs.existsSync(path.join(this.cwd, "node_modules"));
+    return findUnusedPackages(this.cwd, usedPackages, (name) => {
+      if (!isInstalled) {
+        return "dependencies are not installed, so its commands could not be checked";
+      }
+      const host = findDependent(this.cwd, name, usedPackages);
+      return host ? `${host} depends on it, so it may pin a version` : null;
+    });
+  }
+
   clearMemory(): void {
-    this.state = createReachabilityState();
+    this.graph.clearMemory();
   }
 }

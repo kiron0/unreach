@@ -20,4 +20,9 @@ export default defineConfig([
     minify: "terser",
     banner: { js: "#!/usr/bin/env node" },
   },
+  {
+    ...shared,
+    entry: ["./src/worker.ts"],
+    minify: "terser",
+  },
 ]);

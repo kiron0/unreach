@@ -41,14 +41,14 @@ export function generateDependencyGraph(
     const isEntryPoint = node.isEntryPoint;
     const importCount = node.imports.length;
     const exportCount = node.exports.size;
-    const functionCount = node.functions.size;
+    const symbolCount = node.symbols.size;
 
     nodesData.push({
       id,
       label: path.basename(relativePath) || relativePath,
       group: isEntryPoint ? 1 : 0,
-      title: `${relativePath}\nImports: ${importCount}\nExports: ${exportCount}\nFunctions: ${functionCount}`,
-      value: importCount + exportCount + functionCount + 1,
+      title: `${relativePath}\nImports: ${importCount}\nExports: ${exportCount}\nDeclarations: ${symbolCount}`,
+      value: importCount + exportCount + symbolCount + 1,
       color: isEntryPoint
         ? { background: "#34c08d", border: "#34c08d" }
         : { background: "#5f6b63", border: "#8a948c" },
@@ -67,7 +67,10 @@ export function generateDependencyGraph(
       const resolved = graph.resolveImport(importPath, filePath);
       const toId = resolved ? fileToId.get(resolved) : undefined;
       if (toId && toId !== fromId && !targets.has(toId)) {
-        targets.set(toId, { importPath, isDynamic: info.isDynamic ?? false });
+        targets.set(toId, {
+          importPath,
+          isDynamic: info.bindings.length === 0 && info.dynamicNames.length > 0,
+        });
       }
     }
 

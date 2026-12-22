@@ -2,7 +2,7 @@
 
 Find the code your JavaScript or TypeScript project no longer reaches.
 
-Unreach starts at your entry points, follows every import, and lists what it never arrives at: files, exports, imports, packages, types, variables, CSS classes, and assets.
+Unreach follows every import from your entry points, name by name. Then it searches the rest of your project for signs that a suspect is still in use, and lists what is left: files, exports, imports, packages, types, variables, CSS classes, and assets.
 
 ```bash
 npx unreach@latest scan
@@ -18,7 +18,10 @@ Unused exports: 1
 Unused files: 1
   - src/legacy/old-tax.ts
 
-Found 3 unused items. Review each one before you remove it.
+Check before removing: 1
+  - file scripts/import-users.ts  files in scripts are often run by hand or by a tool
+
+Found 3 unused items, and 1 more to check.
 ```
 
 It never edits your code, and nothing about your project leaves your machine.
@@ -48,7 +51,7 @@ export default {
 
 [unreach.js.org](https://unreach.js.org)
 
-Requires Node.js 20.12 or newer.
+Requires Node.js 20.19 or newer, or 22.12 or newer.
 
 ## License
 

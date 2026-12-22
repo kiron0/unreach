@@ -1,5 +1,5 @@
 import chalk from "chalk";
-import type { ScanResult } from "../types/index.js";
+import type { Action, Confidence, ScanResult } from "../types/index.js";
 import { OutputFormat } from "../utils/export.js";
 import { createFileLink } from "../utils/file-link.js";
 import {
@@ -17,6 +17,9 @@ interface ReportItem {
   file?: string;
   line?: number;
   column?: number;
+  confidence?: Confidence;
+  reason?: string;
+  action?: Action;
 }
 
 interface ReportSection {
@@ -33,6 +36,7 @@ function toSections(result: ScanResult): ReportSection[] {
       title: "Packages",
       label: "Package",
       items: result.unusedPackages.map((item) => ({
+        ...item,
         name: item.name,
         detail: item.version,
       })),
@@ -87,7 +91,10 @@ function toSections(result: ScanResult): ReportSection[] {
     {
       title: "Scripts",
       label: "Script",
-      items: result.unusedScripts.map((item) => ({ name: item.scriptName })),
+      items: result.unusedScripts.map((item) => ({
+        ...item,
+        name: item.scriptName,
+      })),
     },
     {
       title: "Types",
@@ -120,6 +127,27 @@ function toSections(result: ScanResult): ReportSection[] {
 
 function countItems(sections: ReportSection[]): number {
   return sections.reduce((total, { items }) => total + items.length, 0);
+}
+
+function selectSections(
+  sections: ReportSection[],
+  isReview: boolean,
+): ReportSection[] {
+  return sections
+    .map((section) => ({
+      ...section,
+      items: section.items.filter(
+        (item) => (item.confidence === "review") === isReview,
+      ),
+    }))
+    .filter(({ items }) => items.length > 0);
+}
+
+function explain(item: ReportItem): string {
+  if (item.action === "unexport" && item.confidence !== "review") {
+    return "still used in its own file, so remove only the export";
+  }
+  return stripControlCharacters(item.reason ?? "");
 }
 
 function describe(item: ReportItem): string {
@@ -193,74 +221,97 @@ export class ResultFormatter {
     return lines.join("\n");
   }
 
-  private formatVerdict(total: number): string {
-    if (total === 0) return chalk.green("✓ No unused code found");
+  private formatVerdict(sure: number, unsure: number): string {
+    if (sure + unsure === 0) return chalk.green("✓ No unused code found");
+    const plural = (count: number) =>
+      `${count} unused ${count === 1 ? "item" : "items"}`;
+    if (sure === 0) return chalk.yellow(`Nothing certain. ${unsure} to check.`);
     return chalk.yellow(
-      `Found ${total} unused ${total === 1 ? "item" : "items"}. Review each one before you remove it.`,
+      `Found ${plural(sure)}${unsure > 0 ? `, and ${unsure} more to check` : ""}.`,
     );
   }
 
-  private formatText(result: ScanResult): string {
-    const sections = toSections(result);
-    const lines: string[] = [];
+  private formatLine(item: ReportItem): string {
+    const description = describe(item);
+    const location = locate(item);
+    const text =
+      item.name === ""
+        ? [location, description].filter(Boolean).join(" ")
+        : [description, location && `[${location}]`].filter(Boolean).join(" ");
+    const note = explain(item);
+    return `  - ${text}${note ? chalk.gray(`  ${note}`) : ""}`;
+  }
 
+  private formatSections(sections: ReportSection[]): string[] {
+    const lines: string[] = [];
     for (const { title, items } of sections) {
-      if (items.length === 0) continue;
       const heading = title === "CSS classes" ? title : title.toLowerCase();
       lines.push(chalk.bold(`Unused ${heading}: ${items.length}`));
-
       const isUnlimited = ["Packages", "Configs", "Scripts"].includes(title);
       const visible = isUnlimited ? items : items.slice(0, TERMINAL_LIMIT);
-      for (const item of visible) {
-        const description = describe(item);
-        const location = locate(item);
-        const text =
-          item.name === ""
-            ? [location, description].filter(Boolean).join(" ")
-            : [description, location && `[${location}]`]
-                .filter(Boolean)
-                .join(" ");
-        lines.push(`  - ${text}`);
-      }
+      lines.push(...visible.map((item) => this.formatLine(item)));
       if (visible.length < items.length) {
         lines.push(`  ... and ${items.length - visible.length} more`);
       }
       lines.push("");
     }
+    return lines;
+  }
 
-    lines.push(this.formatVerdict(countItems(sections)));
-    return lines.join("\n");
+  private formatReview(sections: ReportSection[]): string[] {
+    const items = sections.flatMap(({ label, items: found }) =>
+      found.map((item) => ({ label: label.toLowerCase(), item })),
+    );
+    if (items.length === 0) return [];
+    const visible = items.slice(0, TERMINAL_LIMIT);
+    return [
+      chalk.bold(`Check before removing: ${items.length}`),
+      ...visible.map(({ label, item }) =>
+        this.formatLine(item).replace("  - ", `  - ${chalk.gray(label)} `),
+      ),
+      ...(visible.length < items.length
+        ? [`  ... and ${items.length - visible.length} more`]
+        : []),
+      "",
+    ];
+  }
+
+  private formatText(result: ScanResult): string {
+    const sections = toSections(result);
+    const sure = selectSections(sections, false);
+    const unsure = selectSections(sections, true);
+    return [
+      ...this.formatSections(sure),
+      ...this.formatReview(unsure),
+      this.formatVerdict(countItems(sure), countItems(unsure)),
+    ].join("\n");
   }
 
   private formatTextGroupedByFile(result: ScanResult): string {
     const sections = toSections(result);
-    const lines: string[] = [];
+    const sure = selectSections(sections, false);
+    const unsure = selectSections(sections, true);
+    const lines = this.formatSections(
+      sure.filter(({ items }) => items.every((item) => !item.file)),
+    );
     const byFile = new Map<string, string[]>();
 
-    for (const { title, label, items } of sections) {
-      const ungrouped = items.filter((item) => !item.file);
-      if (ungrouped.length > 0) {
-        lines.push(
-          chalk.bold(`Unused ${title.toLowerCase()}: ${ungrouped.length}`),
-          ...ungrouped.map((item) => `  - ${describe(item)}`),
-          "",
-        );
-      }
+    for (const { label, items } of sure) {
       for (const item of items) {
         if (!item.file) continue;
         const position = item.line
-          ? chalk.gray(`:${item.line}${item.column ? `:${item.column}` : ""}`)
+          ? chalk.gray(` :${item.line}${item.column ? `:${item.column}` : ""}`)
           : "";
+        const note = explain(item);
         const text =
           label === "File"
             ? `    ${chalk.yellow("entire file")}`
-            : `    ${chalk.yellow(label === "CSS class" ? label : label.toLowerCase())} ${chalk.white(describe(item))} ${position}`.trimEnd();
-        const existing = byFile.get(item.file);
-        if (existing) existing.push(text);
-        else byFile.set(item.file, [text]);
+            : `    ${chalk.yellow(label === "CSS class" ? label : label.toLowerCase())} ${chalk.white(describe(item))}${position}`;
+        const existing = byFile.get(item.file) ?? [];
+        existing.push(`${text}${note ? chalk.gray(`  ${note}`) : ""}`);
+        byFile.set(item.file, existing);
       }
     }
-
     for (const file of [...byFile.keys()].sort()) {
       lines.push(
         chalk.cyan.bold(`  ${createFileLink(file)}`),
@@ -268,7 +319,10 @@ export class ResultFormatter {
         "",
       );
     }
-    lines.push(this.formatVerdict(countItems(sections)));
+    lines.push(
+      ...this.formatReview(unsure),
+      this.formatVerdict(countItems(sure), countItems(unsure)),
+    );
     return lines.join("\n");
   }
 
@@ -284,82 +338,123 @@ export class ResultFormatter {
         escape(label === "Package" ? item.name : describe(item)),
         item.line ?? "",
         item.column ?? "",
+        item.confidence ?? "high",
+        escape(explain(item)),
       ]),
     );
-    return [["Type", "File", "Name", "Line", "Column"], ...rows]
+    return [
+      ["Type", "File", "Name", "Line", "Column", "Confidence", "Reason"],
+      ...rows,
+    ]
       .map((row) => row.join(delimiter))
       .join("\n");
   }
 
   private formatMarkdown(result: ScanResult): string {
     const sections = toSections(result);
+    const sure = selectSections(sections, false);
+    const unsure = selectSections(sections, true);
     const lines = [
       "# Unreach report",
       "",
-      `Found ${countItems(sections)} unused items.`,
-      "",
-      "| Type | Count |",
-      "| --- | ---: |",
-      ...sections.map(({ title, items }) => `| ${title} | ${items.length} |`),
+      `${countItems(sure)} unused items, and ${countItems(unsure)} to check before removing.`,
       "",
     ];
-
-    for (const { title, items } of sections) {
-      if (items.length === 0) continue;
-      lines.push(`## Unused ${title}`, "");
-      if (items.every((item) => describe(item) === "")) {
-        for (const item of items) lines.push(`- ${escapeMarkdown(item.file)}`);
-      } else if (items.some((item) => item.file)) {
-        lines.push("| Name | File | Line |", "| --- | --- | ---: |");
-        for (const item of items) {
-          lines.push(
-            `| ${escapeMarkdown(describe(item))} | ${escapeMarkdown(item.file)} | ${item.line ?? ""} |`,
-          );
-        }
-      } else {
-        for (const item of items) {
-          lines.push(`- ${escapeMarkdown(describe(item))}`);
-        }
+    const addTables = (list: ReportSection[], prefix: string) => {
+      for (const { title, items } of list) {
+        const hasNames = items.some((item) => describe(item) !== "");
+        const hasFiles = items.some((item) => item.file);
+        const hasNotes = items.some((item) => explain(item) !== "");
+        const columns: Array<[string, (item: ReportItem) => string]> = [
+          ...(hasNames ? [["Name", describe] as const] : []),
+          ...(hasFiles
+            ? [["File", (item: ReportItem) => item.file ?? ""] as const]
+            : []),
+          ...(hasNames && hasFiles
+            ? [["Line", (item: ReportItem) => String(item.line ?? "")] as const]
+            : []),
+          ...(hasNotes ? [["Note", explain] as const] : []),
+        ].map(([heading, read]) => [heading, read]);
+        lines.push(
+          `${prefix} ${title}`,
+          "",
+          `| ${columns.map(([heading]) => heading).join(" | ")} |`,
+          `| ${columns.map(() => "---").join(" | ")} |`,
+          ...items.map(
+            (item) =>
+              `| ${columns.map(([, read]) => escapeMarkdown(read(item))).join(" | ")} |`,
+          ),
+          "",
+        );
       }
-      lines.push("");
+    };
+    addTables(sure, "## Unused");
+    if (unsure.length > 0) {
+      lines.push("## Check before removing", "");
+      addTables(unsure, "###");
     }
     return lines.join("\n");
   }
 
-  private formatHtml(result: ScanResult): string {
-    const sections = toSections(result);
-    const total = countItems(sections);
-    const populated = sections.filter(({ items }) => items.length > 0);
-
-    const summary = populated
-      .map(
-        ({ title, items }) =>
-          `<li><a href="#${escapeHtml(title.toLowerCase().replace(" ", "-"))}"><span>${escapeHtml(title)}</span><span>${items.length}</span></a></li>`,
-      )
-      .join("\n        ");
-
-    const tables = populated
-      .map(({ title, items }) => {
-        const hasFiles = items.some((item) => item.file);
-        const hasNames = items.some((item) => describe(item) !== "");
-        const rows = items
-          .map(
-            (item) =>
-              `<tr>${hasNames ? `<td><code>${escapeHtml(describe(item))}</code></td>` : ""}${hasFiles ? `<td>${escapeHtml(item.file)}</td>${hasNames ? `<td>${escapeHtml(item.line)}</td>` : ""}` : ""}</tr>`,
-          )
-          .join("\n            ");
-        return `
-      <section id="${escapeHtml(title.toLowerCase().replace(" ", "-"))}">
-        <h2>Unused ${escapeHtml(title === "CSS classes" ? title : title.toLowerCase())}</h2>
+  private formatHtmlTable({ title, items }: ReportSection, level: 2 | 3) {
+    const hasNames = items.some((item) => describe(item) !== "");
+    const hasFiles = items.some((item) => item.file);
+    const heading = title === "CSS classes" ? title : title.toLowerCase();
+    const id = `${level === 3 ? "check-" : ""}${title.toLowerCase().replace(" ", "-")}`;
+    const rows = items
+      .map((item) => {
+        const note = explain(item);
+        const noteHtml = note ? `<small>${escapeHtml(note)}</small>` : "";
+        const cells = [
+          hasNames
+            ? `<td><code>${escapeHtml(describe(item))}</code>${noteHtml}</td>`
+            : "",
+          hasFiles
+            ? `<td>${escapeHtml(item.file)}${hasNames ? "" : noteHtml}</td>`
+            : "",
+          hasNames && hasFiles ? `<td>${escapeHtml(item.line)}</td>` : "",
+        ];
+        return `<tr>${cells.join("")}</tr>`;
+      })
+      .join("\n            ");
+    const headings = [
+      hasNames ? "<th>Name</th>" : "",
+      hasFiles ? "<th>File</th>" : "",
+      hasNames && hasFiles ? "<th>Line</th>" : "",
+    ].join("");
+    return `
+      <section id="${escapeHtml(id)}">
+        <h${level}>${level === 2 ? `Unused ${escapeHtml(heading)}` : escapeHtml(title)}</h${level}>
         <table>
-          <thead><tr>${hasNames ? "<th>Name</th>" : ""}${hasFiles ? "<th>File</th>" : ""}${hasNames && hasFiles ? "<th>Line</th>" : ""}</tr></thead>
+          <thead><tr>${headings}</tr></thead>
           <tbody>
             ${rows}
           </tbody>
         </table>
       </section>`;
-      })
-      .join("\n");
+  }
+
+  private formatHtml(result: ScanResult): string {
+    const sections = toSections(result);
+    const sure = selectSections(sections, false);
+    const unsure = selectSections(sections, true);
+    const total = countItems(sure);
+    const toCheck = countItems(unsure);
+
+    const links = sure.map(
+      ({ title, items }) =>
+        `<li><a href="#${escapeHtml(title.toLowerCase().replace(" ", "-"))}"><span>${escapeHtml(title)}</span><span>${items.length}</span></a></li>`,
+    );
+    if (toCheck > 0) {
+      links.push(
+        `<li><a href="#check"><span>To check</span><span>${toCheck}</span></a></li>`,
+      );
+    }
+    const review =
+      toCheck > 0
+        ? `
+      <h2 id="check">Check before removing</h2>${unsure.map((section) => this.formatHtmlTable(section, 3)).join("\n")}`
+        : "";
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -373,12 +468,12 @@ export class ResultFormatter {
 <body>
   <main>
     <h1>Unreach report</h1>
-    <p>${total === 0 ? "No unused code found" : `${total} unused ${total === 1 ? "item" : "items"}. Review each one before you remove it.`}</p>
+    <p>${total + toCheck === 0 ? "No unused code found" : `${total} unused ${total === 1 ? "item" : "items"}, ${toCheck} to check`}</p>
     <nav>
       <ul>
-        ${summary}
+        ${links.join("\n        ")}
       </ul>
-    </nav>${tables}
+    </nav>${sure.map((section) => this.formatHtmlTable(section, 2)).join("\n")}${review}
   </main>
 </body>
 </html>`;

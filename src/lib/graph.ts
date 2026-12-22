@@ -1,66 +1,68 @@
 import chalk from "chalk";
-import fg from "fast-glob";
 import * as fs from "fs";
 import * as path from "path";
 import type { DependencyNode } from "../types/index.js";
 import { ProgressBar } from "../utils/progress.js";
-import { AnalysisCache, type FileMetadata } from "./cache.js";
+import {
+  AnalysisCache,
+  isSameStamp,
+  stampOf,
+  type CacheEntry,
+} from "./cache.js";
 import type { UnreachConfig } from "./config.js";
 import { ConfigLoader } from "./config.js";
 import { CSSParser, type StyleSheet } from "./css-parser.js";
 import {
-  ALWAYS_IGNORED,
-  BUILD_DIRECTORIES,
   COMPONENT_EXTENSIONS,
   DEFAULT_TEST_PATTERNS,
   FONT_EXTENSIONS,
   IMAGE_EXTENSIONS,
-  isAssetFile,
   isDeclarationFile,
   isToolConfigFile,
-  MARKUP_EXTENSIONS,
   SCRIPT_EXTENSIONS,
   STYLE_EXTENSIONS,
-  toGlob,
 } from "./file-kinds.js";
-import { ASTParser } from "./parser.js";
-import { findWorkspaceDirectories, ModuleResolver } from "./resolver.js";
+import { parseFiles } from "./parse-pool.js";
+import { ProjectFiles } from "./project-files.js";
+import { ModuleResolver } from "./resolver.js";
 
 const STATIC_DIRECTORIES = ["**/public/**", "**/static/**"];
-const TOOL_DIRECTORY = /(?:^|\/)\.(?!\.?\/|vitepress\/|storybook\/)[^/]+\//;
-
-export interface MarkupUsage {
-  tokens: Set<string>;
-  assets: Set<string>;
-}
+const SOURCE_EXTENSIONS = [...SCRIPT_EXTENSIONS, ...COMPONENT_EXTENSIONS];
 
 export class DependencyGraph {
+  private projectFiles: ProjectFiles | undefined;
+  readonly unreadable = new Map<string, string>();
   private readonly nodes = new Map<string, DependencyNode>();
   private readonly testNodes = new Map<string, DependencyNode>();
+  private readonly outsideNodes = new Set<string>();
   private readonly styleSheets = new Map<string, StyleSheet>();
-  private readonly markup: MarkupUsage = {
-    tokens: new Set(),
-    assets: new Set(),
-  };
-  private assetFiles: string[] = [];
-  private readonly parser: ASTParser;
-  private readonly cwd: string;
   private readonly config: UnreachConfig | null;
   private readonly configLoader: ConfigLoader;
-  private readonly resolver: ModuleResolver;
+  private moduleResolver: ModuleResolver | undefined;
   private readonly maxFileSize: number;
-  private readonly workspaceDirectories: string[];
-  private cache: AnalysisCache | null = null;
   private cacheStats = { hits: 0, misses: 0 };
 
-  constructor(cwd: string = process.cwd(), config?: UnreachConfig) {
-    this.cwd = cwd;
+  constructor(
+    private readonly cwd: string = process.cwd(),
+    config?: UnreachConfig,
+    files?: ProjectFiles,
+  ) {
     this.config = config ?? null;
     this.maxFileSize = config?.maxFileSize ?? 10 * 1024 * 1024;
-    this.parser = new ASTParser(undefined, this.maxFileSize);
     this.configLoader = new ConfigLoader(cwd);
-    this.workspaceDirectories = findWorkspaceDirectories(cwd);
-    this.resolver = new ModuleResolver(cwd, (file) => this.nodes.has(file));
+    this.projectFiles = files;
+  }
+
+  get files(): ProjectFiles {
+    return (this.projectFiles ??= new ProjectFiles(this.cwd));
+  }
+
+  private get resolver(): ModuleResolver {
+    return (this.moduleResolver ??= new ModuleResolver(
+      this.cwd,
+      (file) => this.nodes.has(file),
+      this.files.workspaces.map((directory) => this.files.absolute(directory)),
+    ));
   }
 
   private get testPatterns(): string[] {
@@ -69,45 +71,18 @@ export class DependencyGraph {
     return detection?.patterns ?? DEFAULT_TEST_PATTERNS;
   }
 
-  private get ignorePatterns(): string[] {
-    return [
-      ...ALWAYS_IGNORED,
-      ...BUILD_DIRECTORIES.map((directory) => `${directory}/**`),
-      ...["dist", ".next", ".nuxt", ".output", ".svelte-kit", "coverage"].map(
-        (directory) => `**/${directory}/**`,
-      ),
-      ...this.workspaceDirectories.flatMap((workspace) =>
-        BUILD_DIRECTORIES.map(
-          (directory) =>
-            `${path.relative(this.cwd, workspace).replace(/\\/g, "/")}/${directory}/**`,
-        ),
-      ),
-      ...(this.config?.excludePatterns ?? []),
-    ];
+  private isExcluded(file: string): boolean {
+    return this.configLoader.shouldExcludeFile(
+      file,
+      this.config?.excludePatterns ?? [],
+    );
   }
 
-  private async findFiles(
-    patterns: string[],
-    ignore: string[] = this.ignorePatterns,
-  ): Promise<string[]> {
-    const files = await fg(patterns, {
-      cwd: this.cwd,
-      absolute: true,
-      dot: true,
-      ignore,
-      followSymbolicLinks: false,
-      suppressErrors: true,
-    });
-    const excluded = this.config?.excludePatterns ?? [];
-    return files
-      .map((file) => path.normalize(file))
-      .filter(
-        (file) =>
-          !TOOL_DIRECTORY.test(
-            path.relative(this.cwd, file).replace(/\\/g, "/"),
-          ) && !this.configLoader.shouldExcludeFile(file, excluded),
-      )
-      .sort();
+  private select(extensions: string[]): string[] {
+    return this.files
+      .withExtensions(extensions)
+      .map((file) => this.files.absolute(file))
+      .filter((file) => !this.isExcluded(file));
   }
 
   async build(
@@ -116,83 +91,126 @@ export class DependencyGraph {
     incremental: boolean = true,
     verbose: boolean = false,
   ): Promise<void> {
-    this.cache = incremental ? new AnalysisCache(this.cwd) : null;
-    this.parser.setCache(this.cache);
+    const entries = new Set(
+      entryPoints.map((entry) => path.resolve(this.cwd, entry)),
+    );
+    const cache = incremental ? new AnalysisCache(this.cwd) : null;
+    const known = cache?.load() ?? new Map<string, CacheEntry>();
+    const fresh = new Map<string, CacheEntry>();
 
-    const testPatterns = this.testPatterns;
-    const [sourceFiles, testFiles] = await Promise.all([
-      this.findFiles(
-        [toGlob(SCRIPT_EXTENSIONS), toGlob(COMPONENT_EXTENSIONS)],
-        [...this.ignorePatterns, ...testPatterns],
-      ),
-      testPatterns.length > 0
-        ? this.findFiles(testPatterns).then((files) =>
-            files.filter((file) =>
-              SCRIPT_EXTENSIONS.includes(path.extname(file)),
-            ),
-          )
-        : Promise.resolve([]),
-    ]);
-
-    const entries = entryPoints.map((entry) => path.resolve(this.cwd, entry));
-    const primary = new Set([...sourceFiles, ...entries]);
-    const files = [
-      ...primary,
-      ...testFiles.filter((file) => !primary.has(file)),
-    ];
-    const previous = this.cache?.loadCache() ?? new Map<string, FileMetadata>();
-    const metadata = new Map<string, FileMetadata>();
-    const progressBar = showProgress ? new ProgressBar(files.length) : null;
-    let errors = 0;
-
-    files.forEach((file, index) => {
-      const known = this.cache?.getFileMetadata(file, previous.get(file));
-      if (known) metadata.set(file, known);
-
-      const isUnchanged =
-        known !== undefined &&
-        known !== null &&
-        previous.get(file)?.hash === known.hash;
-      const node = this.parser.parseFile(file, incremental, known?.hash);
-      this.cacheStats[isUnchanged ? "hits" : "misses"]++;
-
-      if (node) {
-        (primary.has(file) ? this.nodes : this.testNodes).set(file, node);
-      }
-      errors += node && !node.isPartial ? 0 : 1;
-      if (progressBar) {
-        progressBar.setCurrentFile(path.relative(this.cwd, file));
-        progressBar.update(index + 1, errors);
-      }
-    });
-    progressBar?.finish();
-    this.reportFailures(verbose);
+    await this.addFiles(
+      [...new Set([...this.select(SOURCE_EXTENSIONS), ...entries])],
+      entries,
+      known,
+      fresh,
+      showProgress,
+    );
+    for (
+      let missing = this.findImportedOutsiders();
+      missing.length > 0;
+      missing = this.findImportedOutsiders()
+    ) {
+      for (const file of missing) this.outsideNodes.add(file);
+      await this.addFiles(missing, entries, known, fresh, false);
+      this.resolver.clear();
+    }
 
     this.dropPlainMarkdown();
     this.markEntryPoints(entries);
-    await this.readProjectAssets();
-
-    if (this.cache) {
-      this.cache.saveCache(metadata);
-      this.cache.prune(metadata.keys());
+    for (const file of this.select(STYLE_EXTENSIONS)) {
+      this.styleSheets.set(file, CSSParser.readStyleSheet(file));
     }
+    this.reportUnreadable(verbose);
+
+    const isUnchanged =
+      this.cacheStats.misses === 0 && fresh.size === known.size;
+    if (cache && !isUnchanged) cache.save([...fresh.values()]);
   }
 
-  private reportFailures(verbose: boolean): void {
-    const failures = this.parser.takeFailures();
-    if (failures.length === 0) return;
+  private async addFiles(
+    files: string[],
+    entries: Set<string>,
+    known: Map<string, CacheEntry>,
+    fresh: Map<string, CacheEntry>,
+    showProgress: boolean,
+  ): Promise<void> {
+    const pending: string[] = [];
+    const stamps = new Map<string, NonNullable<ReturnType<typeof stampOf>>>();
+    const place = (file: string, node: DependencyNode) => {
+      const isTest =
+        !entries.has(file) &&
+        this.configLoader.shouldExcludeFile(file, this.testPatterns);
+      (isTest ? this.testNodes : this.nodes).set(file, node);
+    };
+
+    for (const file of files) {
+      const stamp = stampOf(file);
+      if (!stamp) continue;
+      const cached = known.get(file);
+      if (cached && isSameStamp(cached.stamp, stamp)) {
+        this.cacheStats.hits++;
+        fresh.set(file, cached);
+        place(file, cached.node);
+      } else {
+        this.cacheStats.misses++;
+        stamps.set(file, stamp);
+        pending.push(file);
+      }
+    }
+
+    const progressBar =
+      showProgress && pending.length > 0
+        ? new ProgressBar(pending.length)
+        : null;
+    let done = 0;
+    await parseFiles(pending, this.maxFileSize, (file, { node, error }) => {
+      if (error) this.unreadable.set(file, error);
+      if (node) {
+        place(file, node);
+        if (!error) fresh.set(file, { stamp: stamps.get(file)!, node });
+      }
+      progressBar?.setCurrentFile(path.relative(this.cwd, file));
+      progressBar?.update(++done, this.unreadable.size);
+    });
+    progressBar?.finish();
+  }
+
+  private findImportedOutsiders(): string[] {
+    const found = new Set<string>();
+    for (const [file, node] of [...this.nodes, ...this.testNodes]) {
+      for (const importPath of node.imports) {
+        if (this.resolver.resolve(importPath, file)) continue;
+        if (!this.resolver.isLocal(importPath, file)) continue;
+        const target = this.resolver.resolveOnDisk(importPath, file);
+        if (
+          target &&
+          SOURCE_EXTENSIONS.includes(path.extname(target)) &&
+          !this.testNodes.has(target) &&
+          !this.outsideNodes.has(target) &&
+          !this.isExcluded(target) &&
+          !target.includes(`${path.sep}node_modules${path.sep}`)
+        ) {
+          found.add(target);
+        }
+      }
+    }
+    return [...found];
+  }
+
+  private reportUnreadable(verbose: boolean): void {
+    if (this.unreadable.size === 0) return;
     console.warn(
       chalk.yellow(
-        `\n⚠️  Could not fully parse ${failures.length} file(s). Their imports still count as used, but nothing inside them is reported.`,
+        `\n⚠️  Could not fully read ${this.unreadable.size} file(s). Their imports still count as used, but nothing inside them is reported.`,
       ),
     );
     if (!verbose) {
       console.warn(chalk.gray("   Run with --verbose to list them.\n"));
       return;
     }
-    for (const { file, error } of failures) {
+    for (const [file, error] of this.unreadable) {
       console.warn(
-        chalk.gray(`   • ${path.relative(this.cwd, file)}: ${error.message}`),
+        chalk.gray(`   • ${path.relative(this.cwd, file)}: ${error}`),
       );
     }
   }
@@ -205,7 +223,7 @@ export class DependencyGraph {
     }
   }
 
-  private markEntryPoints(entries: string[]): void {
+  private markEntryPoints(entries: Set<string>): void {
     for (const entry of entries) {
       const node = this.nodes.get(entry);
       if (node) node.isEntryPoint = true;
@@ -241,50 +259,6 @@ export class DependencyGraph {
     return roots;
   }
 
-  private async readProjectAssets(): Promise<void> {
-    const [styleFiles, assetFiles] = await Promise.all([
-      this.findFiles([toGlob(STYLE_EXTENSIONS)]),
-      this.findFiles(
-        [toGlob([...IMAGE_EXTENSIONS, ...FONT_EXTENSIONS])],
-        [...this.ignorePatterns, ...STATIC_DIRECTORIES],
-      ),
-    ]);
-    for (const file of styleFiles) {
-      if (this.isTooLarge(file)) continue;
-      this.styleSheets.set(file, CSSParser.readStyleSheet(file));
-    }
-    this.assetFiles = assetFiles;
-    if (styleFiles.length === 0 && assetFiles.length === 0) return;
-
-    const markupFiles = await this.findFiles([
-      toGlob([...MARKUP_EXTENSIONS, ".json", ".webmanifest"]),
-    ]);
-    for (const file of markupFiles) {
-      if (this.isTooLarge(file)) continue;
-      let content: string;
-      try {
-        content = fs.readFileSync(file, "utf-8");
-      } catch {
-        continue;
-      }
-      for (const token of content.split(/[\s"'`={}()<>,;[\]]+/)) {
-        if (isAssetFile(token)) {
-          this.markup.assets.add(path.basename(token.split(/[?#]/)[0]));
-        } else if (!file.endsWith(".json")) {
-          this.markup.tokens.add(token);
-        }
-      }
-    }
-  }
-
-  private isTooLarge(file: string): boolean {
-    try {
-      return fs.statSync(file).size > this.maxFileSize;
-    } catch {
-      return true;
-    }
-  }
-
   getNodes(): Map<string, DependencyNode> {
     return this.nodes;
   }
@@ -294,7 +268,14 @@ export class DependencyGraph {
   }
 
   getNode(filePath: string): DependencyNode | undefined {
-    return this.nodes.get(path.normalize(filePath));
+    return this.nodes.get(filePath);
+  }
+
+  isReportable(filePath: string): boolean {
+    const node = this.nodes.get(filePath);
+    return (
+      node !== undefined && !node.isPartial && !this.outsideNodes.has(filePath)
+    );
   }
 
   resolveImport(importPath: string, fromFile: string): string | null {
@@ -309,37 +290,32 @@ export class DependencyGraph {
     return this.resolver.isLocal(importPath, fromFile);
   }
 
-  isTestFile(filePath: string): boolean {
-    return this.configLoader.shouldExcludeFile(filePath, this.testPatterns);
-  }
-
-  clearResolutionCache(): void {
-    this.resolver.clear();
+  expandPattern(pattern: string, fromFile: string): string[] {
+    return this.resolver.expandPattern(pattern, fromFile, this.nodes.keys());
   }
 
   getAllFiles(): string[] {
     return Array.from(this.nodes.keys());
   }
 
-  getCSSFiles(): Map<string, Set<string>> {
-    return new Map(
-      Array.from(this.styleSheets, ([file, sheet]) => [
-        file,
-        new Set(sheet.classes.keys()),
-      ]),
-    );
-  }
-
   getStyleSheets(): Map<string, StyleSheet> {
     return this.styleSheets;
   }
 
-  getMarkupUsage(): MarkupUsage {
-    return this.markup;
+  getAssetFiles(): string[] {
+    return this.select([...IMAGE_EXTENSIONS, ...FONT_EXTENSIONS]).filter(
+      (file) => !this.configLoader.shouldExcludeFile(file, STATIC_DIRECTORIES),
+    );
   }
 
-  getAssetFiles(): string[] {
-    return this.assetFiles;
+  readText(file: string): string {
+    try {
+      const target = this.files.absolute(file);
+      if (fs.statSync(target).size > this.maxFileSize) return "";
+      return fs.readFileSync(target, "utf-8");
+    } catch {
+      return "";
+    }
   }
 
   getCacheStats(): { hits: number; misses: number } {
@@ -347,6 +323,6 @@ export class DependencyGraph {
   }
 
   clearMemory(): void {
-    this.clearResolutionCache();
+    this.resolver.clear();
   }
 }

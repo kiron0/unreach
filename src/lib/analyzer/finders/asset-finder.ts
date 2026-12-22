@@ -1,9 +1,11 @@
 import * as path from "path";
-import type { UnusedAsset } from "../../../types/index.js";
+import type { DependencyNode, UnusedAsset } from "../../../types/index.js";
 import {
   extensionOf,
   FONT_EXTENSIONS,
   IMAGE_EXTENSIONS,
+  isAssetFile,
+  MARKUP_EXTENSIONS,
 } from "../../file-kinds.js";
 import type { DependencyGraph } from "../../graph.js";
 
@@ -14,21 +16,58 @@ function assetTypeOf(filePath: string): UnusedAsset["assetType"] {
   return "other";
 }
 
+function fileNameIn(token: string): string {
+  return path.basename(token.split(/[?#]/)[0]);
+}
+
 export function findUnusedAssets(
   graph: DependencyGraph,
-  usedAssets: Set<string>,
+  nodes: Iterable<DependencyNode>,
 ): UnusedAsset[] {
-  const used = new Set([...usedAssets, ...graph.getMarkupUsage().assets]);
+  const assets = graph.getAssetFiles();
+  if (assets.length === 0) return [];
+
+  const used = new Set<string>();
+  const folders = new Set<string>();
+  const read = (token: string) => {
+    if (isAssetFile(token)) used.add(fileNameIn(token));
+    else if (token.endsWith("*") && token.includes("/")) {
+      folders.add(path.basename(path.dirname(token)));
+    }
+  };
+  for (const node of nodes) {
+    node.strings.forEach(read);
+    node.imports.forEach(read);
+    node.importPatterns.forEach((pattern) =>
+      folders.add(path.basename(path.dirname(pattern))),
+    );
+  }
   for (const sheet of graph.getStyleSheets().values()) {
     for (const asset of sheet.assets) used.add(asset);
   }
+  for (const file of graph.files.withExtensions([
+    ...MARKUP_EXTENSIONS,
+    ".json",
+    ".webmanifest",
+    ".yml",
+    ".yaml",
+    ".xml",
+  ])) {
+    for (const token of graph.readText(file).split(/[\s"'`={}()<>,;[\]]+/)) {
+      read(token);
+    }
+  }
 
-  return graph
-    .getAssetFiles()
-    .filter((file) => !used.has(path.basename(file)))
+  return assets
+    .filter(
+      (file) =>
+        !used.has(path.basename(file)) &&
+        !folders.has(path.basename(path.dirname(file))),
+    )
     .map((file) => ({
       file,
       assetPath: file,
       assetType: assetTypeOf(file),
+      confidence: "high" as const,
     }));
 }

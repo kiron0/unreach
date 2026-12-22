@@ -56,13 +56,16 @@ describe("incremental scans", () => {
     const cold = await scan(directory, {}, true);
     const warm = await scan(directory, {}, true);
     expect(warm).toEqual(cold);
-    expect(cold.unusedExports.map((item) => item.exportName)).toEqual(["dead"]);
+    expect(cold.unusedExports.map((item) => item.exportName)).toEqual([
+      "b",
+      "dead",
+    ]);
   });
 
   it("re-reads files when their cached result is gone", async () => {
     const directory = project(SOURCES);
     const cold = await scan(directory, {}, true);
-    fs.rmSync(path.join(directory, ".unreach", "asts"), { recursive: true });
+    fs.rmSync(path.join(directory, ".unreach", "cache.json"));
     expect(await scan(directory, {}, true)).toEqual(cold);
   });
 
@@ -74,9 +77,6 @@ describe("incremental scans", () => {
     const result = await scan(directory, {}, true);
     expect(result.unusedExports).toEqual([]);
     expect(result.unusedFiles).toEqual([]);
-    expect(
-      fs.readdirSync(path.join(directory, ".unreach", "asts")),
-    ).toHaveLength(2);
   });
 
   it("ignores its own cache without editing the project's .gitignore", async () => {
@@ -185,7 +185,7 @@ describe("report safety", () => {
       resultWith({ unusedPackages: [{ name: "@acme/ui", version: "^1.0.0" }] }),
       OutputFormat.Csv,
     );
-    expect(csv.split("\n")[1]).toBe('Package,,"@acme/ui",,');
+    expect(csv.split("\n")[1]).toBe('Package,,"@acme/ui",,,high,');
   });
 
   it("strips terminal control characters", () => {

@@ -11,6 +11,7 @@ import {
 import { EntryPointDetector } from "../lib/entry-points.js";
 import { ResultFormatter } from "../lib/formatter.js";
 import { DependencyGraph } from "../lib/graph.js";
+import { ProjectFiles } from "../lib/project-files.js";
 import type { ScanOptions, ScanResult } from "../types/index.js";
 import { BenchmarkTracker } from "../utils/benchmark.js";
 import { getFormatExtension, type OutputFormat } from "../utils/export.js";
@@ -176,10 +177,12 @@ export async function runScan(
     }
 
     benchmark?.startParse();
+    const files = new ProjectFiles(directory);
     const entryPoints = await new EntryPointDetector(
       directory,
+      files,
     ).detectEntryPoints(requestedEntries);
-    const graph = new DependencyGraph(directory, config);
+    const graph = new DependencyGraph(directory, config, files);
     await graph.build(
       entryPoints,
       showProgress,
