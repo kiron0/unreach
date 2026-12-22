@@ -338,7 +338,9 @@ export class ConfigLoader {
     }
 
     return patterns.some((pattern) => {
-      if (path.isAbsolute(pattern)) return matchesPath(normalized, pattern);
+      if (path.isAbsolute(pattern)) {
+        return matchesPath(normalized, pattern.replace(/\\/g, "/"));
+      }
       return matchesPath(candidates[0], pattern);
     });
   }

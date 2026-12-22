@@ -209,7 +209,7 @@ export class ModuleResolver {
         matches.push({
           length: alias.prefix.length,
           targets: alias.targets.map((target) =>
-            target.replace("*", () => wildcard),
+            path.normalize(target.replace("*", () => wildcard)),
           ),
         });
       }

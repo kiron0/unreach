@@ -38,9 +38,9 @@ describe("file-link utilities", () => {
 
     it("should normalize paths", () => {
       const link = createFileLink("a/../b/test.ts");
-      const relativePathMatch = link.match(/b\/test\.ts/);
+      const relativePathMatch = link.match(/b[\\/]test\.ts/);
       expect(relativePathMatch).not.toBeNull();
-      const hasUnnormalizedPattern = /a\/\.\.\/b/.test(link);
+      const hasUnnormalizedPattern = /a[\\/]\.\.[\\/]b/.test(link);
       expect(hasUnnormalizedPattern).toBe(false);
     });
   });
