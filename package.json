@@ -1,6 +1,6 @@
 {
   "name": "unreach",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "description": "Find unused packages, imports, exports, files, types, CSS classes, and more in JavaScript and TypeScript projects",
   "type": "module",
   "main": "dist/index.js",

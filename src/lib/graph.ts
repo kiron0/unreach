@@ -115,6 +115,8 @@ export class DependencyGraph {
       this.resolver.clear();
     }
 
+    this.sortNodes(this.nodes);
+    this.sortNodes(this.testNodes);
     this.dropPlainMarkdown();
     this.markEntryPoints(entries);
     for (const file of this.select(STYLE_EXTENSIONS)) {
@@ -213,6 +215,12 @@ export class DependencyGraph {
         chalk.gray(`   • ${path.relative(this.cwd, file)}: ${error}`),
       );
     }
+  }
+
+  private sortNodes(nodes: Map<string, DependencyNode>): void {
+    const sorted = [...nodes].sort(([a], [b]) => (a < b ? -1 : 1));
+    nodes.clear();
+    for (const [file, node] of sorted) nodes.set(file, node);
   }
 
   private dropPlainMarkdown(): void {
