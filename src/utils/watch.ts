@@ -2,32 +2,48 @@ import chalk from "chalk";
 import * as fs from "fs";
 import * as path from "path";
 import { runScan } from "../cli/handler.js";
+import {
+  BUILD_DIRECTORIES,
+  COMPONENT_EXTENSIONS,
+  SCRIPT_EXTENSIONS,
+  STYLE_EXTENSIONS,
+} from "../lib/file-kinds.js";
 import type { ScanOptions } from "../types/index.js";
+
+const WATCHED_EXTENSIONS = new Set([
+  ...SCRIPT_EXTENSIONS,
+  ...COMPONENT_EXTENSIONS,
+  ...STYLE_EXTENSIONS,
+  ".json",
+  ".html",
+]);
+const IGNORED_SEGMENTS = new Set(["node_modules", ".git", ".unreach"]);
+const DEBOUNCE_MS = 500;
 
 export class FileWatcher {
   private watchers: Map<string, fs.FSWatcher> = new Map();
   private isWatching: boolean = false;
-  private scanOptions: ScanOptions;
-  private cwd: string;
+  private readonly scanOptions: ScanOptions;
+  private readonly cwd: string;
   private debounceTimer: NodeJS.Timeout | null = null;
-  private readonly debounceDelay: number = 500;
+  private rateLimitTimer: NodeJS.Timeout | null = null;
   private lastScanTime: number = 0;
-  private readonly minScanInterval: number;
-  private scanQueue: boolean = false;
+  private isScanning: boolean = false;
+  private isRescanQueued: boolean = false;
 
   constructor(cwd: string, scanOptions: ScanOptions) {
     this.cwd = cwd;
     this.scanOptions = { ...scanOptions, watch: false };
-    const rateLimit = (scanOptions as any).watchRateLimit || 1;
-    this.minScanInterval = Math.max(100, 1000 / rateLimit);
+  }
+
+  private get minScanInterval(): number {
+    return Math.max(100, 1000 / (this.scanOptions.watchRateLimit ?? 1));
   }
 
   async start(): Promise<void> {
-    if (this.isWatching) {
-      return;
-    }
-
+    if (this.isWatching) return;
     this.isWatching = true;
+
     console.log(
       chalk.cyan.bold(
         "\n👀 Watch mode enabled. Monitoring for file changes...",
@@ -36,112 +52,88 @@ export class FileWatcher {
     console.log(chalk.gray("   Press Ctrl+C to stop watching.\n"));
 
     await this.performScan();
+    if (this.isWatching) await this.watchDirectory(this.cwd);
+  }
 
-    await this.watchDirectory(this.cwd);
+  isRelevantChange(filename: string): boolean {
+    const segments = filename.split(/[\\/]/);
+    if (
+      segments.some((segment) => IGNORED_SEGMENTS.has(segment)) ||
+      BUILD_DIRECTORIES.includes(segments[0])
+    ) {
+      return false;
+    }
+    const { exportPath } = this.scanOptions;
+    if (exportPath) {
+      const fromExports = path.relative(
+        path.resolve(exportPath),
+        path.resolve(this.cwd, filename),
+      );
+      if (/^unreach-report[\w-]*\.\w+$/.test(fromExports)) return false;
+    }
+    return WATCHED_EXTENSIONS.has(path.extname(filename).toLowerCase());
   }
 
   private async watchDirectory(dir: string): Promise<void> {
     try {
-      const stats = fs.statSync(dir);
-      if (!stats.isDirectory()) {
-        return;
-      }
-
-      const watchOptions: { recursive?: boolean } = {};
-      try {
-        const watcher = fs.watch(
-          dir,
-          { recursive: true, ...watchOptions },
-          async (eventType, filename) => {
-            if (!filename) return;
-
-            const filePath = path.join(dir, filename);
-            const ext = path.extname(filePath).toLowerCase();
-
-            if (
-              [".ts", ".tsx", ".js", ".jsx", ".json"].includes(ext) ||
-              filename.includes("package.json") ||
-              filename.includes("tsconfig.json")
-            ) {
-              this.debounceScan();
-            }
-          },
-        );
-
-        this.watchers.set(dir, watcher);
-
-        watcher.on("error", (error) => {
-          if (this.isWatching) {
-            console.warn(
-              chalk.yellow(`⚠️  Watch error for ${dir}: ${error.message}`),
-            );
-          }
-        });
-      } catch (error) {
-        const watcher = fs.watch(dir, async (eventType, filename) => {
-          if (!filename) return;
-          const filePath = path.join(dir, filename);
-          const ext = path.extname(filePath).toLowerCase();
-
-          if (
-            [".ts", ".tsx", ".js", ".jsx", ".json"].includes(ext) ||
-            filename.includes("package.json") ||
-            filename.includes("tsconfig.json")
-          ) {
-            this.debounceScan();
-          }
-        });
-
-        this.watchers.set(dir, watcher);
-      }
+      if (!fs.statSync(dir).isDirectory()) return;
+      const watcher = fs.watch(
+        dir,
+        { recursive: true },
+        (_eventType, filename) => {
+          if (filename && this.isRelevantChange(filename)) this.debounceScan();
+        },
+      );
+      watcher.on("error", (error) => {
+        if (this.isWatching) this.warn(dir, error);
+      });
+      this.watchers.set(dir, watcher);
     } catch (error) {
-      if (this.isWatching) {
-        console.warn(
-          chalk.yellow(
-            `⚠️  Cannot watch ${dir}: ${error instanceof Error ? error.message : String(error)}`,
-          ),
-        );
-      }
+      if (this.isWatching) this.warn(dir, error);
     }
+  }
+
+  private warn(dir: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(chalk.yellow(`⚠️  Cannot watch ${dir}: ${message}`));
   }
 
   private debounceScan(): void {
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-    }
-
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
     this.debounceTimer = setTimeout(() => {
-      this.performScanWithRateLimit();
-    }, this.debounceDelay);
+      this.debounceTimer = null;
+      void this.performScanWithRateLimit();
+    }, DEBOUNCE_MS);
   }
 
   private async performScanWithRateLimit(): Promise<void> {
-    const now = Date.now();
-    const timeSinceLastScan = now - this.lastScanTime;
-
-    if (timeSinceLastScan < this.minScanInterval) {
-      if (!this.scanQueue) {
-        this.scanQueue = true;
-        const waitTime = this.minScanInterval - timeSinceLastScan;
-        setTimeout(() => {
-          this.scanQueue = false;
-          this.performScan();
-        }, waitTime);
-      }
+    if (this.isScanning) {
+      this.isRescanQueued = true;
       return;
     }
 
-    this.scanQueue = false;
-    this.lastScanTime = now;
-    await this.performScan();
-  }
-
-  private async performScan(): Promise<void> {
-    if (!this.isWatching) {
+    const elapsed = Date.now() - this.lastScanTime;
+    if (elapsed < this.minScanInterval) {
+      this.rateLimitTimer ??= setTimeout(() => {
+        this.rateLimitTimer = null;
+        void this.performScanWithRateLimit();
+      }, this.minScanInterval - elapsed);
       return;
     }
 
     console.log(chalk.cyan("\n🔄 File change detected. Re-scanning...\n"));
+    await this.performScan();
+    this.lastScanTime = Date.now();
+
+    if (this.isRescanQueued) {
+      this.isRescanQueued = false;
+      this.debounceScan();
+    }
+  }
+
+  private async performScan(): Promise<void> {
+    if (!this.isWatching) return;
+    this.isScanning = true;
 
     try {
       const result = await runScan(this.scanOptions);
@@ -158,28 +150,23 @@ export class FileWatcher {
           `\n❌ Unexpected error during scan: ${error instanceof Error ? error.message : String(error)}\n`,
         ),
       );
+    } finally {
+      this.isScanning = false;
     }
   }
 
   stop(): void {
-    if (!this.isWatching) {
-      return;
-    }
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    if (this.rateLimitTimer) clearTimeout(this.rateLimitTimer);
+    this.debounceTimer = null;
+    this.rateLimitTimer = null;
+    this.isRescanQueued = false;
 
-    this.isWatching = false;
-
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
-    }
-
-    for (const [dir, watcher] of this.watchers) {
-      try {
-        watcher.close();
-      } catch (error) {}
-    }
-
+    for (const watcher of this.watchers.values()) watcher.close();
     this.watchers.clear();
+
+    if (!this.isWatching) return;
+    this.isWatching = false;
     console.log(chalk.gray("\n👋 Watch mode stopped.\n"));
   }
 }

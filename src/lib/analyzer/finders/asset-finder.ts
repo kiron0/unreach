@@ -1,86 +1,73 @@
-import * as fs from "fs";
 import * as path from "path";
-import type { UnusedAsset } from "../../../types/index.js";
+import type { DependencyNode, UnusedAsset } from "../../../types/index.js";
+import {
+  extensionOf,
+  FONT_EXTENSIONS,
+  IMAGE_EXTENSIONS,
+  isAssetFile,
+  MARKUP_EXTENSIONS,
+} from "../../file-kinds.js";
 import type { DependencyGraph } from "../../graph.js";
-import { normalizeNode } from "../utils.js";
+
+function assetTypeOf(filePath: string): UnusedAsset["assetType"] {
+  const extension = extensionOf(filePath);
+  if (IMAGE_EXTENSIONS.includes(extension)) return "image";
+  if (FONT_EXTENSIONS.includes(extension)) return "font";
+  return "other";
+}
+
+function fileNameIn(token: string): string {
+  return path.basename(token.split(/[?#]/)[0]);
+}
 
 export function findUnusedAssets(
   graph: DependencyGraph,
-  usedAssets: Set<string>,
+  nodes: Iterable<DependencyNode>,
 ): UnusedAsset[] {
-  const unused: UnusedAsset[] = [];
-  const nodes = graph.getNodes();
+  const assets = graph.getAssetFiles();
+  if (assets.length === 0) return [];
 
-  const allAssetImports = new Map<
-    string,
-    { file: string; line?: number; column?: number }
-  >();
-
-  for (const [file, node] of nodes) {
-    normalizeNode(node);
-    const importsArrayForAssets = Array.isArray(node.imports)
-      ? node.imports
-      : [];
-    for (const importPath of importsArrayForAssets) {
-      const importExt = path.extname(importPath).toLowerCase();
-      const isAsset =
-        [
-          ".png",
-          ".jpg",
-          ".jpeg",
-          ".gif",
-          ".svg",
-          ".webp",
-          ".ico",
-          ".woff",
-          ".woff2",
-          ".ttf",
-          ".eot",
-          ".otf",
-        ].includes(importExt) ||
-        importPath.match(
-          /\.(png|jpg|jpeg|gif|svg|webp|ico|woff|woff2|ttf|eot|otf)$/i,
-        );
-
-      if (isAsset && importPath.startsWith(".")) {
-        const assetPath = path.resolve(path.dirname(file), importPath);
-        const importDetailsMap =
-          node.importDetails instanceof Map
-            ? node.importDetails
-            : node.importDetails
-              ? new Map(Object.entries(node.importDetails))
-              : new Map();
-        const importInfo = importDetailsMap.get(importPath);
-        allAssetImports.set(assetPath, {
-          file,
-          line: importInfo?.line,
-          column: importInfo?.column,
-        });
-      }
+  const used = new Set<string>();
+  const folders = new Set<string>();
+  const read = (token: string) => {
+    if (isAssetFile(token)) used.add(fileNameIn(token));
+    else if (token.endsWith("*") && token.includes("/")) {
+      folders.add(path.basename(path.dirname(token)));
+    }
+  };
+  for (const node of nodes) {
+    node.strings.forEach(read);
+    node.imports.forEach(read);
+    node.importPatterns.forEach((pattern) =>
+      folders.add(path.basename(path.dirname(pattern))),
+    );
+  }
+  for (const sheet of graph.getStyleSheets().values()) {
+    for (const asset of sheet.assets) used.add(asset);
+  }
+  for (const file of graph.files.withExtensions([
+    ...MARKUP_EXTENSIONS,
+    ".json",
+    ".webmanifest",
+    ".yml",
+    ".yaml",
+    ".xml",
+  ])) {
+    for (const token of graph.readText(file).split(/[\s"'`={}()<>,;[\]]+/)) {
+      read(token);
     }
   }
 
-  for (const [assetPath, info] of allAssetImports) {
-    if (!usedAssets.has(assetPath) && fs.existsSync(assetPath)) {
-      const ext = path.extname(assetPath).toLowerCase();
-      let assetType: "image" | "font" | "other" = "other";
-      if (
-        [".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico"].includes(ext)
-      ) {
-        assetType = "image";
-      } else if ([".woff", ".woff2", ".ttf", ".eot", ".otf"].includes(ext)) {
-        assetType = "font";
-      }
-
-      unused.push({
-        file: info.file,
-        assetPath,
-        assetType,
-        line: info.line,
-        column: info.column,
-      });
-    }
-  }
-
-  return unused;
+  return assets
+    .filter(
+      (file) =>
+        !used.has(path.basename(file)) &&
+        !folders.has(path.basename(path.dirname(file))),
+    )
+    .map((file) => ({
+      file,
+      assetPath: file,
+      assetType: assetTypeOf(file),
+      confidence: "high" as const,
+    }));
 }

@@ -106,8 +106,11 @@ export class BenchmarkTracker {
 
     const formatBytes = (bytes: number): string => {
       const sizes = ["B", "KB", "MB", "GB"];
-      if (bytes === 0) return "0 B";
-      const i = Math.floor(Math.log(Math.abs(bytes)) / Math.log(1024));
+      if (Math.abs(bytes) < 1) return "0 B";
+      const i = Math.min(
+        Math.floor(Math.log(Math.abs(bytes)) / Math.log(1024)),
+        sizes.length - 1,
+      );
       return `${(bytes / Math.pow(1024, i)).toFixed(2)} ${sizes[i]}`;
     };
 
@@ -121,7 +124,7 @@ export class BenchmarkTracker {
 
     output += "📁 Files:\n";
     output += `   Files Analyzed:  ${metrics.fileCount}\n`;
-    output += `   Avg Parse Time:  ${formatTime(metrics.parseTime / metrics.fileCount)}\n\n`;
+    output += `   Avg Parse Time:  ${formatTime(metrics.parseTime / Math.max(metrics.fileCount, 1))}\n\n`;
 
     if (metrics.cacheStats) {
       output += "💾 Cache:\n";
@@ -143,13 +146,4 @@ export class BenchmarkTracker {
 
     return output;
   }
-}
-
-if (
-  typeof performance === "undefined" ||
-  typeof performance.now !== "function"
-) {
-  const perf = (global as any).performance || {};
-  perf.now = perf.now || (() => Date.now());
-  (global as any).performance = perf;
 }

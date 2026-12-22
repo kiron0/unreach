@@ -164,6 +164,56 @@ describe("FileWatcher", () => {
     });
   });
 
+  describe("isRelevantChange", () => {
+    it("should ignore files that a scan writes", () => {
+      expect(watcher.isRelevantChange(".unreach/cache.json")).toBe(false);
+      expect(watcher.isRelevantChange("reports/unreach-report.json")).toBe(
+        false,
+      );
+      expect(watcher.isRelevantChange("node_modules/a/index.js")).toBe(false);
+      expect(watcher.isRelevantChange("dist/index.js")).toBe(false);
+    });
+
+    it("should ignore reports in a custom directory inside the project", () => {
+      const custom = new FileWatcher(tempDir, {
+        ...scanOptions,
+        exportPath: path.join(tempDir, "out-reports"),
+      });
+      expect(custom.isRelevantChange("out-reports/unreach-report.json")).toBe(
+        false,
+      );
+    });
+
+    it("should react to source files", () => {
+      expect(watcher.isRelevantChange("src/index.ts")).toBe(true);
+      expect(watcher.isRelevantChange("package.json")).toBe(true);
+      expect(watcher.isRelevantChange("src/app.css")).toBe(true);
+    });
+  });
+
+  describe("overlapping scans", () => {
+    it("should queue a change that arrives during a scan", async () => {
+      vi.useFakeTimers();
+      const { runScan } = await import("../../src/cli/handler.js");
+      vi.clearAllMocks();
+      let finish = () => {};
+      vi.mocked(runScan).mockImplementationOnce(
+        () => new Promise((resolve) => (finish = () => resolve(undefined))),
+      );
+      (watcher as any).isWatching = true;
+      (watcher as any).debounceScan();
+      await vi.advanceTimersByTimeAsync(500);
+      (watcher as any).debounceScan();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(runScan).toHaveBeenCalledTimes(1);
+
+      finish();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(runScan).toHaveBeenCalledTimes(2);
+      vi.useRealTimers();
+    });
+  });
+
   describe("performScan", () => {
     it("should perform scan when watching", async () => {
       (watcher as any).isWatching = true;

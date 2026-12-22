@@ -7,6 +7,7 @@ export class ProgressBar {
   private width: number = 40;
   private errors: number = 0;
   private currentFile: string | null = null;
+  private lastRenderTime: number = 0;
   constructor(total: number) {
     this.total = total;
     this.startTime = Date.now();
@@ -28,7 +29,7 @@ export class ProgressBar {
   }
   private formatTime(ms: number): string {
     if (ms < 1000) {
-      return `${ms}ms`;
+      return `${Math.round(ms)}ms`;
     } else if (ms < 60000) {
       return `${(ms / 1000).toFixed(1)}s`;
     } else {
@@ -51,6 +52,12 @@ export class ProgressBar {
     return this.formatTime(etaMs);
   }
   private render(): void {
+    const now = Date.now();
+    const isFinal = this.current >= this.total;
+    const interval = process.stderr.isTTY ? 50 : 2000;
+    if (!isFinal && now - this.lastRenderTime < interval) return;
+    this.lastRenderTime = now;
+
     const percentage = this.total > 0 ? (this.current / this.total) * 100 : 0;
     const percentStr = percentage.toFixed(1).padStart(5);
     const currentStr = String(this.current).padStart(String(this.total).length);
@@ -71,18 +78,10 @@ export class ProgressBar {
     }
 
     if (!process.stderr.isTTY) {
-      if (
-        this.current % 10 === 0 ||
-        this.current === this.total ||
-        this.current === 1
-      ) {
-        const fileInfo = this.currentFile
-          ? ` | Processing: ${this.currentFile}`
-          : "";
-        process.stderr.write(
-          `\rProcessed: ${currentStr}/${this.total} (${percentStr}%) | ${elapsedStr} elapsed | ETA: ${etaStr}${fileInfo}${errorsStr}`,
-        );
-      }
+      process.stderr.write(
+        `Processed: ${currentStr}/${this.total} (${percentStr}%) | ${elapsedStr} elapsed | ETA: ${etaStr}${errorsStr}
+`,
+      );
       return;
     }
     const filled = Math.round((percentage / 100) * this.width);
@@ -107,7 +106,7 @@ export class ProgressBar {
       );
     } else {
       process.stderr.write(
-        `\rProcessed: ${this.current}/${this.total} files in ${elapsedStr}${errorsStr}\n`,
+        `Processed: ${this.current}/${this.total} files in ${elapsedStr}${errorsStr}\n`,
       );
     }
   }

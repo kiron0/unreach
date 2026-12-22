@@ -95,5 +95,32 @@ describe("CLI args", () => {
 
       process.argv = originalArgv;
     });
+
+    it("should honour the negated options", () => {
+      const originalArgv = process.argv;
+      process.argv = [
+        "node",
+        "unreach",
+        "scan",
+        "--no-progress",
+        "--no-incremental",
+      ];
+
+      const args = parseArgs();
+      expect(args.noProgress).toBe(true);
+      expect(args.noIncremental).toBe(true);
+      expect(args.noConfig).toBe(false);
+
+      process.argv = originalArgv;
+    });
+
+    it("should accept markdown as an alias for md", () => {
+      const originalArgv = process.argv;
+      process.argv = ["node", "unreach", "scan", "--export", "markdown,json"];
+
+      expect(parseArgs().export).toEqual(["md", "json"]);
+
+      process.argv = originalArgv;
+    });
   });
 });

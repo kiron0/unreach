@@ -1,6 +1,12 @@
 import * as fs from "fs";
 import * as path from "path";
 import type { DependencyGraph } from "../lib/graph.js";
+import { serializeForScript } from "./sanitize.js";
+
+const VIS_NETWORK_URL =
+  "https://unpkg.com/vis-network@10.3.1/standalone/umd/vis-network.min.js";
+const VIS_NETWORK_INTEGRITY =
+  "sha384-ry30ta6kfiKNReNp8R3XU/0uosOkLb2hAksYyT6mHHf3WePwRduubowP18Y3NUtv";
 
 export function generateDependencyGraph(
   graph: DependencyGraph,
@@ -14,6 +20,7 @@ export function generateDependencyGraph(
     group: number;
     title: string;
     value: number;
+    color: { background: string; border: string };
   }> = [];
   const edgesData: Array<{
     from: string;
@@ -34,14 +41,17 @@ export function generateDependencyGraph(
     const isEntryPoint = node.isEntryPoint;
     const importCount = node.imports.length;
     const exportCount = node.exports.size;
-    const functionCount = node.functions.size;
+    const symbolCount = node.symbols.size;
 
     nodesData.push({
       id,
       label: path.basename(relativePath) || relativePath,
       group: isEntryPoint ? 1 : 0,
-      title: `${relativePath}\nImports: ${importCount}\nExports: ${exportCount}\nFunctions: ${functionCount}`,
-      value: importCount + exportCount + functionCount + 1,
+      title: `${relativePath}\nImports: ${importCount}\nExports: ${exportCount}\nDeclarations: ${symbolCount}`,
+      value: importCount + exportCount + symbolCount + 1,
+      color: isEntryPoint
+        ? { background: "#34c08d", border: "#34c08d" }
+        : { background: "#5f6b63", border: "#8a948c" },
     });
   }
 
@@ -49,40 +59,29 @@ export function generateDependencyGraph(
     const fromId = fileToId.get(filePath);
     if (!fromId) continue;
 
-    for (const importPath of node.imports) {
-      if (importPath.startsWith(".")) {
-        const resolved = graph.resolveImport(importPath, filePath);
-        if (resolved) {
-          const toId = fileToId.get(resolved);
-          if (toId && fromId !== toId) {
-            edgesData.push({
-              from: fromId,
-              to: toId,
-              arrows: "to",
-              color: { color: "#848484" },
-              title: `import "${importPath}"`,
-            });
-          }
-        }
+    const targets = new Map<
+      string,
+      { importPath: string; isDynamic: boolean }
+    >();
+    for (const [importPath, info] of node.importDetails) {
+      const resolved = graph.resolveImport(importPath, filePath);
+      const toId = resolved ? fileToId.get(resolved) : undefined;
+      if (toId && toId !== fromId && !targets.has(toId)) {
+        targets.set(toId, {
+          importPath,
+          isDynamic: info.bindings.length === 0 && info.dynamicNames.length > 0,
+        });
       }
     }
 
-    for (const dynImport of node.dynamicImports) {
-      if (dynImport.path.startsWith(".")) {
-        const resolved = graph.resolveImport(dynImport.path, filePath);
-        if (resolved) {
-          const toId = fileToId.get(resolved);
-          if (toId && fromId !== toId) {
-            edgesData.push({
-              from: fromId,
-              to: toId,
-              arrows: "to",
-              color: { color: "#ff9800" },
-              title: `dynamic import("${dynImport.path}")`,
-            });
-          }
-        }
-      }
+    for (const [toId, { importPath, isDynamic }] of targets) {
+      edgesData.push({
+        from: fromId,
+        to: toId,
+        arrows: "to",
+        color: { color: isDynamic ? "#c98a2b" : "#8a948c" },
+        title: isDynamic ? `import("${importPath}")` : `import "${importPath}"`,
+      });
     }
   }
 
@@ -97,6 +96,7 @@ function generateHTML(
     group: number;
     title: string;
     value: number;
+    color: { background: string; border: string };
   }>,
   edges: Array<{
     from: string;
@@ -111,40 +111,41 @@ function generateHTML(
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Dependency Graph - Unreach</title>
-  <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+  <title>Unreach dependency graph</title>
+  <script src="${VIS_NETWORK_URL}" integrity="${VIS_NETWORK_INTEGRITY}" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <style>
     body {
       margin: 0;
       padding: 20px;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-      background: #1e1e1e;
-      color: #d4d4d4;
+      background: #131614;
+      color: #e6ebe4;
     }
     #header {
       margin-bottom: 20px;
     }
     h1 {
       margin: 0 0 10px 0;
-      color: #4ec9b0;
+      color: #e6ebe4;
+      font-weight: 500;
     }
     #info {
-      color: #858585;
+      color: #a0aaa2;
       font-size: 14px;
     }
     #network {
       width: 100%;
       height: calc(100vh - 150px);
-      border: 1px solid #3e3e3e;
+      border: 1px solid #2b312d;
       border-radius: 4px;
-      background: #252526;
+      background: #191d1a;
     }
     #legend {
       margin-top: 20px;
       padding: 15px;
-      background: #252526;
+      background: #191d1a;
       border-radius: 4px;
-      border: 1px solid #3e3e3e;
+      border: 1px solid #2b312d;
     }
     .legend-item {
       display: inline-block;
@@ -159,38 +160,37 @@ function generateHTML(
       margin-right: 8px;
       vertical-align: middle;
     }
-    .legend-entry { background: #4ec9b0; }
-    .legend-regular { background: #848484; }
-    .legend-dynamic { background: #ff9800; }
+    .legend-entry { background: #34c08d; }
+    .legend-regular { background: #8a948c; }
+    .legend-dynamic { background: #c98a2b; }
   </style>
 </head>
 <body>
   <div id="header">
-    <h1>📊 Dependency Graph Visualization</h1>
+    <h1>Dependency graph</h1>
     <div id="info">
-      Nodes: ${nodes.length} | Edges: ${edges.length} |
-      Entry Points: ${nodes.filter((n) => n.group === 1).length}
+      ${nodes.length} files, ${edges.length} imports, ${nodes.filter((n) => n.group === 1).length} entry points
     </div>
   </div>
   <div id="network"></div>
   <div id="legend">
     <div class="legend-item">
       <span class="legend-color legend-entry"></span>
-      <span>Entry Points</span>
+      <span>Entry points</span>
     </div>
     <div class="legend-item">
       <span class="legend-color legend-regular"></span>
-      <span>Regular Imports</span>
+      <span>Imports</span>
     </div>
     <div class="legend-item">
       <span class="legend-color legend-dynamic"></span>
-      <span>Dynamic Imports</span>
+      <span>Dynamic imports</span>
     </div>
   </div>
 
   <script type="text/javascript">
-    const nodes = new vis.DataSet(${JSON.stringify(nodes)});
-    const edges = new vis.DataSet(${JSON.stringify(edges)});
+    const nodes = new vis.DataSet(${serializeForScript(nodes)});
+    const edges = new vis.DataSet(${serializeForScript(edges)});
 
     const data = {
       nodes: nodes,
@@ -203,39 +203,15 @@ function generateHTML(
         size: 16,
         font: {
           size: 14,
-          color: '#d4d4d4'
+          color: '#e6ebe4'
         },
-        borderWidth: 2,
-        shadow: true,
-        color: {
-          border: '#3e3e3e',
-          background: '#4ec9b0',
-          highlight: {
-            border: '#4ec9b0',
-            background: '#6ec9b0'
-          }
-        }
+        borderWidth: 2
       },
       edges: {
         width: 2,
-        shadow: true,
         smooth: {
           type: 'continuous',
           roundness: 0.5
-        }
-      },
-      groups: {
-        0: {
-          color: {
-            background: '#4ec9b0',
-            border: '#3e3e3e'
-          }
-        },
-        1: {
-          color: {
-            background: '#ce9178',
-            border: '#3e3e3e'
-          }
         }
       },
       physics: {
@@ -262,16 +238,6 @@ function generateHTML(
 
     const container = document.getElementById('network');
     const network = new vis.Network(container, data, options);
-
-    network.on('click', function(params) {
-      if (params.nodes.length > 0) {
-        const nodeId = params.nodes[0];
-        const node = nodes.get(nodeId);
-        if (node) {
-          console.log('Selected node:', node.title);
-        }
-      }
-    });
   </script>
 </body>
 </html>`;

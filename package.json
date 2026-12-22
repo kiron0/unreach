@@ -1,18 +1,28 @@
 {
   "name": "unreach",
-  "version": "1.0.1",
-  "description": "A CLI that deeply analyzes a codebase to find what exists but is truly unused — packages, imports, exports, functions, files, and even configs — with real dependency awareness",
+  "version": "2.0.0",
+  "description": "Find unused packages, imports, exports, files, types, CSS classes, and more in JavaScript and TypeScript projects",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "bin": {
-    "unreach": "./dist/index.js"
+    "unreach": "dist/cli.js"
   },
   "scripts": {
-    "start": "node dist/index.js",
-    "build": "tsup",
+    "start": "node dist/cli.js",
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "bun run clean && tsup",
+    "typecheck": "tsc --noEmit",
     "format": "prettier --write \"**/*.{js,json,ts,md}\"",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "bun run typecheck && bun run test && bun run build"
   },
   "keywords": [
     "cli",
@@ -31,22 +41,29 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/kiron0/unreach.git"
+    "url": "git+https://github.com/kiron0/unreach.git"
   },
   "homepage": "https://unreach.js.org",
   "dependencies": {
-    "@typescript-eslint/typescript-estree": "^8.50.1",
     "chalk": "^5.6.2",
-    "commander": "^14.0.2",
-    "fast-glob": "^3.3.3",
-    "inquirer": "^13.1.0",
-    "typescript": "^5.9.3"
+    "commander": "^14.0.3",
+    "ignore": "^7.0.18",
+    "inquirer": "^13.4.3",
+    "oxc-parser": "^0.164.0"
   },
   "devDependencies": {
-    "@types/inquirer": "^9.0.9",
-    "prettier": "^3.7.4",
-    "terser": "^5.44.1",
+    "@types/inquirer": "^9.0.10",
+    "@types/node": "^26",
+    "prettier": "^3.10.3",
+    "terser": "^5.51.4",
     "tsup": "^8.5.1",
-    "vitest": "^4.0.16"
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "bugs": {
+    "url": "https://github.com/kiron0/unreach/issues"
   }
 }

@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import inquirer from "inquirer";
 import type { ScanOptions } from "../types/index.js";
+import { parseOutputFormat } from "../utils/export.js";
 import { resolveDirectoryPath } from "../utils/path-utils.js";
 
 export interface InteractiveOptions {
@@ -47,7 +48,7 @@ export async function showInteractiveMenu(
       },
     },
     {
-      type: "list",
+      type: "select",
       name: "exportFormat",
       message: "Export format:",
       choices: [
@@ -55,13 +56,13 @@ export async function showInteractiveMenu(
         { name: "JSON", value: "json" },
         { name: "CSV", value: "csv" },
         { name: "TSV", value: "tsv" },
-        { name: "Markdown", value: "markdown" },
+        { name: "Markdown", value: "md" },
         { name: "HTML", value: "html" },
       ],
       default: "none",
     },
     {
-      type: "list",
+      type: "select",
       name: "groupBy",
       message: "Group output by:",
       choices: [
@@ -102,7 +103,7 @@ export function convertToScanOptions(
   return {
     cwd: resolveDirectoryPath(interactive.directory || process.cwd()),
     entry: interactive.entryPoints,
-    export: interactive.exportFormat as any,
+    export: parseOutputFormat(interactive.exportFormat),
     groupBy: interactive.groupBy,
     visualize: interactive.showVisualization,
     benchmark: interactive.showBenchmark,

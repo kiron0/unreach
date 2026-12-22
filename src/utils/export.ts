@@ -13,23 +13,30 @@ export function parseCommaSeparated(value: string): string[] {
     .filter(Boolean);
 }
 
+const FORMATS = new Map<string, OutputFormat>([
+  ["json", OutputFormat.Json],
+  ["csv", OutputFormat.Csv],
+  ["tsv", OutputFormat.Tsv],
+  ["md", OutputFormat.Md],
+  ["markdown", OutputFormat.Md],
+  ["html", OutputFormat.Html],
+]);
+
+export function findUnknownFormats(value: string): string[] {
+  return parseCommaSeparated(value).filter(
+    (name) => !FORMATS.has(name.toLowerCase()),
+  );
+}
+
 export function parseOutputFormat(
   value: true | string | undefined,
 ): OutputFormat | OutputFormat[] | undefined {
   if (value === undefined) return undefined;
   if (value === true) return OutputFormat.Json;
 
-  const formatMap: Record<string, OutputFormat> = {
-    json: OutputFormat.Json,
-    csv: OutputFormat.Csv,
-    tsv: OutputFormat.Tsv,
-    md: OutputFormat.Md,
-    html: OutputFormat.Html,
-  };
-
   const formats = parseCommaSeparated(value)
-    .map((f) => formatMap[f.toLowerCase()])
-    .filter((f): f is OutputFormat => f !== undefined);
+    .map((name) => FORMATS.get(name.toLowerCase()))
+    .filter((format): format is OutputFormat => format !== undefined);
 
   return formats.length > 0
     ? formats.length === 1

@@ -1,55 +1,67 @@
-export interface UnusedPackage {
+import type { OutputFormat } from "../utils/export.js";
+
+export type Confidence = "high" | "review";
+export type Action = "delete" | "unexport";
+
+export interface Verdict {
+  confidence?: Confidence;
+  reason?: string;
+  action?: Action;
+}
+export interface UnusedPackage extends Verdict {
   name: string;
   version?: string;
 }
-export interface UnusedImport {
+export interface UnusedImport extends Verdict {
   file: string;
   importPath: string;
+  importName?: string;
   line?: number;
   column?: number;
 }
-export interface UnusedExport {
+export interface UnusedExport extends Verdict {
   file: string;
   exportName: string;
+  localName?: string;
   line?: number;
   column?: number;
 }
-export interface UnusedFunction {
+export interface UnusedFunction extends Verdict {
   file: string;
   functionName: string;
   line?: number;
   column?: number;
 }
-export interface UnusedVariable {
+export interface UnusedVariable extends Verdict {
   file: string;
   variableName: string;
   line?: number;
   column?: number;
 }
-export interface UnusedFile {
+export interface UnusedFile extends Verdict {
   file: string;
 }
-export interface UnusedConfig {
+export interface UnusedConfig extends Verdict {
   file: string;
   configKey: string;
   line?: number;
 }
-export interface UnusedScript {
+export interface UnusedScript extends Verdict {
   scriptName: string;
 }
-export interface UnusedType {
+export interface UnusedType extends Verdict {
   file: string;
   typeName: string;
   typeKind: "interface" | "type" | "enum";
   line?: number;
   column?: number;
 }
-export interface UnusedCSSClass {
+export interface UnusedCSSClass extends Verdict {
   file: string;
   className: string;
   line?: number;
 }
-export interface UnusedAsset {
+export interface UnusedAsset extends Verdict {
   file: string;
   assetPath: string;
   assetType: "image" | "font" | "other";
@@ -69,7 +81,6 @@ export interface ScanResult {
   unusedCSSClasses: UnusedCSSClass[];
   unusedAssets: UnusedAsset[];
 }
-import type { OutputFormat } from "../utils/export.js";
 
 export interface ScanOptions {
   entry?: string | string[];
@@ -90,23 +101,45 @@ export interface ScanOptions {
   watch?: boolean;
   noConfig?: boolean;
   stats?: boolean;
+  watchRateLimit?: number;
 }
-export interface ImportInfo {
-  path: string;
-  specifiers: Set<string>;
-  isDefault: boolean;
-  isNamespace: boolean;
-  isTypeOnly: boolean;
-  typeSpecifiers: Set<string>;
+
+export type SymbolKind =
+  | "function"
+  | "class"
+  | "variable"
+  | "interface"
+  | "type"
+  | "enum"
+  | "namespace";
+
+export interface ModuleSymbol {
+  name: string;
+  kind: SymbolKind;
+  isExported: boolean;
   line?: number;
   column?: number;
 }
-export interface DynamicImportInfo {
+export interface ImportBinding {
+  local: string;
+  imported: string;
+  isUsed: boolean;
+  line?: number;
+  column?: number;
+}
+export interface ImportInfo {
   path: string;
-  type: "import" | "require";
-  isConditional: boolean;
-  isTemplateLiteral: boolean;
-  webpackChunkName?: string;
+  isTypeOnly: boolean;
+  bindings: ImportBinding[];
+  dynamicNames: string[];
+  line?: number;
+  column?: number;
+}
+export interface ExportInfo {
+  name: string;
+  type: "named" | "default" | "namespace";
+  symbol?: string;
+  isPublic?: boolean;
   line?: number;
   column?: number;
 }
@@ -114,51 +147,24 @@ export interface ReExportInfo {
   sourceFile: string;
   exportedName: string;
 }
-export interface TypeInfo {
-  name: string;
-  kind: "interface" | "type" | "enum";
-  line?: number;
-  column?: number;
-  isExported: boolean;
-}
+export type SymbolUse = [symbol: string, member: string];
+
 export interface DependencyNode {
   file: string;
   imports: string[];
   importDetails: Map<string, ImportInfo>;
-  dynamicImports: DynamicImportInfo[];
+  importPatterns: string[];
   exports: Map<string, ExportInfo>;
   reExports: Map<string, ReExportInfo>;
-  functions: Map<string, FunctionInfo>;
-  classes: Map<string, ClassInfo>;
-  variables: Map<string, VariableInfo>;
-  types: Map<string, TypeInfo>;
-  variableReferences: Set<string>;
-  functionCalls: Set<string>;
-  jsxElements: Set<string>;
-  cssClasses: Set<string>;
+  starReExports: string[];
+  symbols: Map<string, ModuleSymbol>;
+  uses: Map<string, SymbolUse[]>;
+  unusedLocals: ModuleSymbol[];
+  strings: Set<string>;
+  hasDecorators: boolean;
+  hasSideEffects: boolean;
+  hasShebang: boolean;
+  hasOpaqueImport: boolean;
+  isPartial: boolean;
   isEntryPoint: boolean;
-}
-export interface ExportInfo {
-  name: string;
-  type: "named" | "default" | "namespace";
-  line?: number;
-  column?: number;
-}
-export interface FunctionInfo {
-  name: string;
-  line?: number;
-  column?: number;
-  isExported: boolean;
-}
-export interface ClassInfo {
-  name: string;
-  line?: number;
-  column?: number;
-  isExported: boolean;
-}
-export interface VariableInfo {
-  name: string;
-  line?: number;
-  column?: number;
-  isExported: boolean;
 }

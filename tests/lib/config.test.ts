@@ -51,12 +51,63 @@ describe("ConfigLoader", () => {
       expect(config?.entryPoints).toContain("src/index.ts");
     });
 
-    it("should return null for invalid JavaScript", () => {
+    it("should reject a config file that cannot be loaded", () => {
       const configPath = path.join(tempDir, "unreach.config.js");
       fs.writeFileSync(configPath, "invalid javascript syntax {");
 
-      const config = loader.load();
-      expect(config).toBeNull();
+      expect(() => loader.load()).toThrow(/Could not load unreach\.config\.js/);
+    });
+
+    it("should load export default in a type: module project", () => {
+      fs.writeFileSync(
+        path.join(tempDir, "package.json"),
+        JSON.stringify({ type: "module" }),
+      );
+      fs.writeFileSync(
+        path.join(tempDir, "unreach.config.js"),
+        'export default { entryPoints: ["src/a.ts"] };',
+      );
+      expect(loader.load()?.entryPoints).toEqual(["src/a.ts"]);
+    });
+
+    it("should load module.exports in a type: module project", () => {
+      fs.writeFileSync(
+        path.join(tempDir, "package.json"),
+        JSON.stringify({ type: "module" }),
+      );
+      fs.writeFileSync(
+        path.join(tempDir, "unreach.config.js"),
+        'module.exports = { entryPoints: ["src/a.ts"] };',
+      );
+      expect(loader.load()?.entryPoints).toEqual(["src/a.ts"]);
+    });
+
+    it("should load a TypeScript config without ts-node", () => {
+      fs.writeFileSync(
+        path.join(tempDir, "unreach.config.ts"),
+        'const config: { entryPoints: string[] } = { entryPoints: ["src/a.ts"] };\nexport default config;',
+      );
+      expect(loader.load()?.entryPoints).toEqual(["src/a.ts"]);
+    });
+
+    it("should support imports and type syntax in a config file", () => {
+      fs.writeFileSync(
+        path.join(tempDir, "shared.cjs"),
+        "exports.entries = ['src/b.ts']; exports.default = 5;",
+      );
+      fs.writeFileSync(
+        path.join(tempDir, "unreach.config.ts"),
+        [
+          'import path, { basename as base } from "path";',
+          'import type { X } from "unreach";',
+          'import * as shared from "./shared.cjs";',
+          "interface Local { a: string }",
+          "export const size = 1 as number;",
+          "const names = new Set<string>([base(path.join('a', 'c.ts'))]);",
+          "export default { entryPoints: [...names, ...shared.entries!] } satisfies object as X;",
+        ].join("\n"),
+      );
+      expect(loader.load()?.entryPoints).toEqual(["c.ts", "src/b.ts"]);
     });
 
     it("should handle empty config file", () => {

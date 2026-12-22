@@ -8,27 +8,17 @@ let cachedVersion: string | null = null;
 
 export function getPackageVersion(): string {
   if (cachedVersion) return cachedVersion;
-  try {
-    const possiblePaths = [
-      join(__dirname, "../package.json"),
-      join(__dirname, "../../package.json"),
-      join(process.cwd(), "package.json"),
-    ];
-    for (const pkgPath of possiblePaths) {
-      try {
-        const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"));
-        if (pkg.version) {
-          cachedVersion = String(pkg.version);
-          return cachedVersion;
-        }
-      } catch {
-        continue;
+  for (const relativePath of ["../package.json", "../../package.json"]) {
+    try {
+      const pkg = JSON.parse(
+        readFileSync(join(__dirname, relativePath), "utf-8"),
+      );
+      if (pkg.name === "unreach" && pkg.version) {
+        cachedVersion = String(pkg.version);
+        return cachedVersion;
       }
-    }
-    cachedVersion = "0.0.0";
-    return cachedVersion;
-  } catch (error) {
-    cachedVersion = "0.0.0";
-    return cachedVersion;
+    } catch {}
   }
+  cachedVersion = "0.0.0";
+  return cachedVersion;
 }

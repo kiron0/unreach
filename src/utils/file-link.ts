@@ -1,21 +1,22 @@
 import * as path from "path";
+import { pathToFileURL } from "url";
+import { stripControlCharacters } from "./sanitize.js";
 
 export function createFileLink(
   filePath: string,
   line?: number,
   column?: number,
 ): string {
-  const absolutePath = path.isAbsolute(filePath)
-    ? filePath
-    : path.resolve(process.cwd(), filePath);
-  const normalizedPath = path.normalize(absolutePath);
+  const absolutePath = path.resolve(filePath);
+  const position = `${line ? `:${line}` : ""}${line && column ? `:${column}` : ""}`;
+  const relativePath = path.relative(process.cwd(), absolutePath);
+  const displayPath =
+    relativePath.length < absolutePath.length ? relativePath : absolutePath;
+  const label = `${stripControlCharacters(displayPath)}${position}`;
 
-  if (supportsHyperlinks()) {
-    const fileUrl = `file://${normalizedPath}${line ? `:${line}` : ""}${column ? `:${column}` : ""}`;
-    return `\x1b]8;;${fileUrl}\x1b\\${path.relative(process.cwd(), normalizedPath)}${line ? `:${line}` : ""}${column ? `:${column}` : ""}\x1b]8;;\x1b\\`;
-  }
-
-  return `${path.relative(process.cwd(), normalizedPath)}${line ? `:${line}` : ""}${column ? `:${column}` : ""}`;
+  if (!process.stdout.isTTY || !supportsHyperlinks()) return label;
+  const url = `${pathToFileURL(absolutePath).href}${position}`;
+  return `\x1b]8;;${url}\x1b\\${label}\x1b]8;;\x1b\\`;
 }
 
 export function supportsHyperlinks(): boolean {

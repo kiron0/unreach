@@ -3,19 +3,14 @@ import { getPackageVersion } from "../utils/version.js";
 
 export function showHomePage(): void {
   const version = getPackageVersion();
-  const banner = chalk.bold.cyan(`
-╔═══════════════════════════════════════════════════════════════╗
-║                                                               ║
-║   ${chalk.bold.white("unreach")} ${chalk.gray(`v${version}`)} - Find unused code with real dependency awareness   ║
-║                                                               ║
-╚═══════════════════════════════════════════════════════════════╝
-`);
-  console.log(banner);
+  console.log(
+    `\n${chalk.bold.cyan("unreach")} ${chalk.gray(`v${version}`)}\n${chalk.gray("Find unused code by following real imports")}\n`,
+  );
   console.log(chalk.bold("What can unreach find?"));
   console.log(chalk.gray("  • Unused npm packages"));
   console.log(chalk.gray("  • Unused imports and exports"));
-  console.log(chalk.gray("  • Unused functions and classes"));
-  console.log(chalk.gray("  • Unused files"));
+  console.log(chalk.gray("  • Unused functions, variables, and types"));
+  console.log(chalk.gray("  • Unused files, CSS classes, and assets"));
   console.log(chalk.gray("  • Dead config options"));
   console.log(chalk.gray("  • Unused scripts\n"));
   console.log(chalk.bold("Quick Start:"));
@@ -58,14 +53,14 @@ export function showHomePage(): void {
   );
   console.log(chalk.bold("\nOptions:"));
   console.log(
-    chalk.gray("  -e, --entry <entry...>") +
-      " ".repeat(10) +
+    chalk.gray("  -e, --entry <entry>") +
+      " ".repeat(13) +
       chalk.white("Custom entry point(s)"),
   );
   console.log(
     chalk.gray("  --export [format]") +
       " ".repeat(12) +
-      chalk.white("Export report (json, csv, tsv, markdown, html)"),
+      chalk.white("Export report (json, csv, tsv, md, html)"),
   );
   console.log(
     chalk.gray("  --export-path <dir>") +
@@ -138,9 +133,5 @@ export function showHomePage(): void {
       " ".repeat(19) +
       chalk.gray("Show all commands"),
   );
-  console.log(chalk.gray("\n" + "─".repeat(65)));
-  console.log(
-    chalk.italic.gray('  "What can I delete without breaking the project?"'),
-  );
-  console.log(chalk.gray("─".repeat(65) + "\n"));
+  console.log("");
 }

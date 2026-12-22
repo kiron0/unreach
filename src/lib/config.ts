@@ -1,5 +1,9 @@
 import * as fs from "fs";
+import Module from "module";
 import * as path from "path";
+import { matchesName, matchesPath } from "../utils/glob.js";
+import { toCommonJs } from "./config-source.js";
+import { DEFAULT_TEST_PATTERNS } from "./file-kinds.js";
 
 export interface UnreachConfig {
   ignore?: {
@@ -51,6 +55,24 @@ export class ConfigValidationError extends Error {
   }
 }
 
+const CONFIG_FILES = ["unreach.config.js", "unreach.config.ts"];
+
+function evaluateConfig(configPath: string): unknown {
+  const source = fs.readFileSync(configPath, "utf-8").replace(/^\uFEFF/, "");
+  const configModule = new Module(configPath) as Module & {
+    paths: string[];
+    _compile(code: string, filename: string): void;
+  };
+  configModule.filename = configPath;
+  configModule.paths = (
+    Module as unknown as { _nodeModulePaths(from: string): string[] }
+  )._nodeModulePaths(path.dirname(configPath));
+  configModule._compile(toCommonJs(configPath, source), configPath);
+
+  const exported = configModule.exports;
+  return exported?.default !== undefined ? exported.default : exported;
+}
+
 export class ConfigLoader {
   private cwd: string;
 
@@ -59,75 +81,37 @@ export class ConfigLoader {
   }
 
   load(skipConfig: boolean = false): UnreachConfig | null {
-    if (skipConfig) {
-      return null;
+    if (skipConfig) return null;
+
+    const configPath = CONFIG_FILES.map((name) =>
+      path.join(this.cwd, name),
+    ).find((candidate) => fs.existsSync(candidate));
+    if (!configPath) return null;
+
+    let config: unknown;
+    try {
+      config = evaluateConfig(configPath);
+    } catch (error) {
+      throw new ConfigValidationError(
+        `Could not load ${path.basename(configPath)}: ${error instanceof Error ? error.message : String(error)}`,
+        configPath,
+      );
     }
-
-    const configPaths = [
-      path.join(this.cwd, "unreach.config.js"),
-      path.join(this.cwd, "unreach.config.ts"),
-    ];
-
-    for (const configPath of configPaths) {
-      if (fs.existsSync(configPath)) {
-        try {
-          if (configPath.endsWith(".js")) {
-            const resolvedPath = path.resolve(configPath);
-            if (require.cache[resolvedPath]) {
-              delete require.cache[resolvedPath];
-            }
-            const config = require(resolvedPath);
-            const resolvedConfig =
-              config.default !== undefined
-                ? config.default
-                : config.module?.exports !== undefined
-                  ? config.module.exports
-                  : config;
-            this.validateConfig(resolvedConfig, configPath);
-            return resolvedConfig;
-          } else if (configPath.endsWith(".ts")) {
-            try {
-              require.resolve("ts-node/register");
-              const resolvedPath = path.resolve(configPath);
-              if (require.cache[resolvedPath]) {
-                delete require.cache[resolvedPath];
-              }
-              require("ts-node/register");
-              const config = require(resolvedPath);
-              const resolvedConfig =
-                config.default !== undefined
-                  ? config.default
-                  : config.module?.exports !== undefined
-                    ? config.module.exports
-                    : config;
-              this.validateConfig(resolvedConfig, configPath);
-              return resolvedConfig;
-            } catch (error) {
-              throw new ConfigValidationError(
-                `TypeScript config files require 'ts-node'. Install it with: npm install -D ts-node\nOriginal error: ${error instanceof Error ? error.message : String(error)}`,
-                configPath,
-              );
-            }
-          }
-        } catch (error) {
-          if (error instanceof ConfigValidationError) {
-            throw error;
-          }
-          continue;
-        }
-      }
-    }
-
-    return null;
+    this.validateConfig(config, configPath);
+    return config;
   }
 
   private validateConfig(
     config: unknown,
     configPath: string,
   ): asserts config is UnreachConfig {
-    if (typeof config !== "object" || config === null) {
+    if (
+      typeof config !== "object" ||
+      config === null ||
+      Array.isArray(config)
+    ) {
       throw new ConfigValidationError(
-        `Configuration must be an object. Found: ${typeof config}`,
+        `Configuration must be an object. Found: ${Array.isArray(config) ? "array" : typeof config}`,
         configPath,
       );
     }
@@ -334,11 +318,7 @@ export class ConfigLoader {
       testFileDetection: {
         enabled: config?.testFileDetection?.enabled ?? true,
         patterns: config?.testFileDetection?.patterns ?? [
-          "**/*.test.{ts,tsx,js,jsx}",
-          "**/*.spec.{ts,tsx,js,jsx}",
-          "**/__tests__/**",
-          "**/test/**",
-          "**/tests/**",
+          ...DEFAULT_TEST_PATTERNS,
         ],
       },
       maxFileSize: config?.maxFileSize ?? 10 * 1024 * 1024,
@@ -347,36 +327,21 @@ export class ConfigLoader {
   }
 
   matchesIgnorePattern(value: string, patterns: string[]): boolean {
-    for (const pattern of patterns) {
-      if (this.matchGlob(value, pattern)) {
-        return true;
-      }
-    }
-    return false;
+    return patterns.some((pattern) => matchesName(value, pattern));
   }
 
   shouldExcludeFile(filePath: string, patterns: string[]): boolean {
-    const normalizedPath = filePath.replace(/\\/g, "/");
-    const relativePath = path.relative(this.cwd, filePath).replace(/\\/g, "/");
-
-    for (const pattern of patterns) {
-      if (
-        this.matchGlob(normalizedPath, pattern) ||
-        this.matchGlob(relativePath, pattern)
-      ) {
-        return true;
-      }
+    const normalized = filePath.replace(/\\/g, "/");
+    const candidates = [normalized];
+    if (path.isAbsolute(filePath)) {
+      candidates.unshift(path.relative(this.cwd, filePath).replace(/\\/g, "/"));
     }
-    return false;
-  }
 
-  private matchGlob(value: string, pattern: string): boolean {
-    const escaped = pattern
-      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-      .replace(/\*/g, ".*")
-      .replace(/\?/g, ".");
-
-    const regex = new RegExp(`^${escaped}$`, "i");
-    return regex.test(value);
+    return patterns.some((pattern) => {
+      if (path.isAbsolute(pattern)) {
+        return matchesPath(normalized, pattern.replace(/\\/g, "/"));
+      }
+      return matchesPath(candidates[0], pattern);
+    });
   }
 }
