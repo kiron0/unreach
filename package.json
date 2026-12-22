@@ -1,6 +1,6 @@
 {
   "name": "unreach",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "description": "Find unused packages, imports, exports, files, types, CSS classes, and more in JavaScript and TypeScript projects",
   "type": "module",
   "main": "dist/index.js",
@@ -18,11 +18,11 @@
   "scripts": {
     "start": "node dist/cli.js",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && tsup",
+    "build": "bun run clean && tsup",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write \"**/*.{js,json,ts,md}\"",
     "test": "vitest run",
-    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+    "prepublishOnly": "bun run typecheck && bun run test && bun run build"
   },
   "keywords": [
     "cli",

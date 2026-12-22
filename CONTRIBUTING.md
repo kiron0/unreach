@@ -14,22 +14,22 @@ A small example is worth more than a long description.
 
 ## Set up the project
 
-You need Node.js 20.19 or newer, or 22.12 or newer.
+You need [Bun](https://bun.sh) and Node.js 20.19 or newer, or 22.12 or newer.
 
 ```bash
 git clone https://github.com/kiron0/unreach.git
 cd unreach
-npm install
-npm run build
+bun install
+bun run build
 node dist/cli.js scan ../some-project
 ```
 
 | Command             | What it does    |
 | ------------------- | --------------- |
-| `npm run build`     | Build `dist`    |
-| `npm test`          | Run the tests   |
-| `npm run typecheck` | Check types     |
-| `npm run format`    | Format the code |
+| `bun run build`     | Build `dist`    |
+| `bun run test`      | Run the tests   |
+| `bun run typecheck` | Check types     |
+| `bun run format`    | Format the code |
 
 ## Find your way around
 
@@ -50,7 +50,7 @@ node dist/cli.js scan ../some-project
 ## Send a change
 
 1. Add a test that fails without your change. For wrong results, add a small project to `tests/regression/accuracy.test.ts`.
-2. Run `npm test` and `npm run typecheck`.
+2. Run `bun run test` and `bun run typecheck`.
 3. Open a pull request that says what was wrong and what changed.
 
 When a rule is unsure, give the result a `reason` and mark it for review. A wrong result in the main list is worse than a missing one.
