@@ -10,3 +10,18 @@ export interface ReachabilityState {
   usedCSSClasses: Set<string>;
   usedAssets: Set<string>;
 }
+
+export function createReachabilityState(): ReachabilityState {
+  return {
+    reachableFiles: new Set(),
+    reachableExports: new Map(),
+    reachableFunctions: new Map(),
+    reachableVariables: new Map(),
+    importedSymbols: new Map(),
+    usedImports: new Map(),
+    usedTypes: new Map(),
+    usedPackages: new Set(),
+    usedCSSClasses: new Set(),
+    usedAssets: new Set(),
+  };
+}

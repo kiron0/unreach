@@ -1,141 +1,107 @@
+import fg from "fast-glob";
 import * as fs from "fs";
 import * as path from "path";
 import type { UnusedScript } from "../../../types/index.js";
+import { escapeRegExp } from "../../../utils/glob.js";
+import { readJson } from "../../../utils/json.js";
+import { mentions } from "../build-tools.js";
+
+const CONVENTIONAL_SCRIPTS = new Set([
+  "build",
+  "bench",
+  "clean",
+  "dev",
+  "deploy",
+  "docs",
+  "e2e",
+  "format",
+  "generate",
+  "install",
+  "lint",
+  "pack",
+  "prepare",
+  "preview",
+  "publish",
+  "prepublish",
+  "prepublishOnly",
+  "release",
+  "restart",
+  "serve",
+  "shrinkwrap",
+  "start",
+  "stop",
+  "test",
+  "typecheck",
+  "uninstall",
+  "version",
+  "watch",
+]);
+const KNOWN_TOOLS =
+  /\b(?:tsup|prettier|typescript|tsc|terser|esbuild|webpack|vite|rollup|jest|vitest|eslint|vitepress|tsx|biome|oxlint|playwright|cypress|storybook|turbo|nx)\b/;
+const CALLER_PATTERNS = [
+  ".github/**/*.{yml,yaml}",
+  ".gitlab-ci.yml",
+  ".circleci/config.yml",
+  "azure-pipelines.yml",
+  ".husky/*",
+  "{Dockerfile,Makefile,Procfile,vercel.json,netlify.toml}",
+  "*.md",
+];
+
+function readCallers(cwd: string): string {
+  return fg
+    .sync(CALLER_PATTERNS, {
+      cwd,
+      absolute: true,
+      dot: true,
+      suppressErrors: true,
+    })
+    .map((file) => {
+      try {
+        return fs.readFileSync(file, "utf-8");
+      } catch {
+        return "";
+      }
+    })
+    .join("\n");
+}
+
+function isInvokedIn(text: string, scriptName: string): boolean {
+  const escaped = escapeRegExp(scriptName);
+  return new RegExp(
+    `\\b(?:npm|yarn|pnpm|bun|run-s|run-p|npm-run-all|concurrently)\\b[^\\n&|;]*(?<![\\w:-])${escaped}(?![\\w:-])`,
+  ).test(text);
+}
 
 export function findUnusedScripts(
   cwd: string,
   usedPackages: Set<string>,
 ): UnusedScript[] {
-  const packageJsonPath = path.join(cwd, "package.json");
-  if (!fs.existsSync(packageJsonPath)) {
-    return [];
-  }
-  try {
-    const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf-8"));
-    const scripts = packageJson.scripts || {};
-    const unused: UnusedScript[] = [];
-    const usedScripts = new Set<string>();
-    const commonScripts = new Set([
-      "prepublish",
-      "prepublishOnly",
-      "prepack",
-      "postpack",
-      "publish",
-      "postpublish",
-      "preinstall",
-      "install",
-      "postinstall",
-      "preuninstall",
-      "uninstall",
-      "postuninstall",
-      "preversion",
-      "version",
-      "postversion",
-      "pretest",
-      "test",
-      "posttest",
-      "prestop",
-      "stop",
-      "poststop",
-      "prestart",
-      "start",
-      "poststart",
-      "prerestart",
-      "restart",
-      "postrestart",
-      "preshrinkwrap",
-      "shrinkwrap",
-      "postshrinkwrap",
-      "dev",
-      "build",
-      "format",
-      "lint",
-      "typecheck",
-    ]);
-    for (const [scriptName, scriptCommand] of Object.entries(scripts)) {
-      const command = String(scriptCommand);
-      const isReferenced = Object.entries(scripts).some(
-        ([otherName, otherCmd]) =>
-          otherName !== scriptName &&
-          (String(otherCmd).includes(`npm run ${scriptName}`) ||
-            String(otherCmd).includes(`npm ${scriptName}`) ||
-            String(otherCmd).includes(`yarn ${scriptName}`) ||
-            String(otherCmd).includes(`pnpm ${scriptName}`) ||
-            String(otherCmd).includes(`bun run ${scriptName}`)),
-      );
-      if (commonScripts.has(scriptName)) {
-        usedScripts.add(scriptName);
-        continue;
+  const packageJson = readJson(path.join(cwd, "package.json"));
+  const scripts: Record<string, string> = packageJson?.scripts ?? {};
+  const names = Object.keys(scripts);
+  if (names.length === 0) return [];
+
+  const callers = readCallers(cwd);
+  const runsUsedPackage = (command: string): boolean =>
+    Array.from(usedPackages).some((name) => mentions(command, name));
+  return names
+    .filter((name) => {
+      const hookTarget = name.match(/^(?:pre|post)(.+)$/)?.[1];
+      if (
+        CONVENTIONAL_SCRIPTS.has(name.split(":")[0]) ||
+        (hookTarget !== undefined &&
+          (hookTarget in scripts || CONVENTIONAL_SCRIPTS.has(hookTarget))) ||
+        KNOWN_TOOLS.test(String(scripts[name])) ||
+        runsUsedPackage(String(scripts[name]))
+      ) {
+        return false;
       }
-      if (packageJson.bin) {
-        const binScripts =
-          typeof packageJson.bin === "string"
-            ? [packageJson.bin]
-            : Object.values(packageJson.bin);
-        const binScriptNames = binScripts.map((b: string) =>
-          path.basename(b as string),
-        );
-        if (binScriptNames.includes(scriptName)) {
-          usedScripts.add(scriptName);
-          continue;
-        }
-      }
-      if (isReferenced) {
-        usedScripts.add(scriptName);
-        continue;
-      }
-      const toolPatterns = [
-        /\btsup\b/g,
-        /\bprettier\b/g,
-        /\btypescript\b/g,
-        /\btsc\b/g,
-        /\bterser\b/g,
-        /\besbuild\b/g,
-        /\bwebpack\b/g,
-        /\bvite\b/g,
-        /\brollup\b/g,
-        /\bjest\b/g,
-        /\bvitest\b/g,
-        /\beslint\b/g,
-        /\bvitepress\b/g,
-        /\btsx\b/g,
-      ];
-      let hasTool = false;
-      for (const pattern of toolPatterns) {
-        if (pattern.test(command)) {
-          hasTool = true;
-          const toolName = pattern.source
-            .replace(/\\b/g, "")
-            .replace(/\//g, "");
-          const packageMap: Record<string, string> = {
-            tsup: "tsup",
-            prettier: "prettier",
-            typescript: "typescript",
-            tsc: "typescript",
-            terser: "terser",
-            esbuild: "esbuild",
-            webpack: "webpack",
-            vite: "vite",
-            rollup: "rollup",
-            jest: "jest",
-            vitest: "vitest",
-            eslint: "eslint",
-            vitepress: "vitepress",
-            tsx: "tsx",
-          };
-          const packageName = packageMap[toolName];
-          if (packageName) {
-            usedPackages.add(packageName);
-          }
-          break;
-        }
-      }
-      if (!hasTool && !usedScripts.has(scriptName)) {
-        unused.push({ scriptName });
-      }
-    }
-    return unused;
-  } catch {
-    return [];
-  }
+      const otherCommands = names
+        .filter((other) => other !== name)
+        .map((other) => String(scripts[other]))
+        .join("\n");
+      return !isInvokedIn(`${otherCommands}\n${callers}`, name);
+    })
+    .map((scriptName) => ({ scriptName }));
 }

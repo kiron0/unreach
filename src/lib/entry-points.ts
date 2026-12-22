@@ -1,354 +1,340 @@
 import fg from "fast-glob";
 import * as fs from "fs";
 import * as path from "path";
+import { readJson, readJsonWithComments } from "../utils/json.js";
+import {
+  ALWAYS_IGNORED,
+  BUILD_DIRECTORIES,
+  COMPONENT_EXTENSIONS,
+  SCRIPT_EXTENSIONS,
+} from "./file-kinds.js";
+import { findWorkspaceDirectories } from "./resolver.js";
+
+const SOURCE_DIRECTORIES = [
+  "src",
+  "source",
+  "lib",
+  "app",
+  "packages",
+  "modules",
+];
+const ENTRY_NAMES = [
+  "index",
+  "main",
+  "app",
+  "server",
+  "client",
+  "entry",
+  "start",
+];
+const JS = "{ts,tsx,js,jsx,mts,cts,mjs,cjs}";
+const NEXT_FILES =
+  "{page,layout,route,template,default,loading,error,not-found,global-error,global-not-found,forbidden,unauthorized,sitemap,robots,manifest,icon,apple-icon,opengraph-image,twitter-image}";
+
+const FRAMEWORKS: Array<{ packages: string[]; patterns: string[] }> = [
+  {
+    packages: ["next"],
+    patterns: [
+      `{,src/}pages/**/*.${JS}`,
+      `{,src/}app/**/${NEXT_FILES}.${JS}`,
+      `{,src/}{middleware,proxy,instrumentation,instrumentation-client}.${JS}`,
+      `mdx-components.${JS}`,
+    ],
+  },
+  {
+    packages: ["nuxt"],
+    patterns: [
+      "{,app/}{app,error}.vue",
+      `{,app/}{pages,components,layouts}/**/*.{vue,ts,tsx,js}`,
+      `{,app/}{composables,utils,plugins,middleware}/**/*.${JS}`,
+      `server/**/*.${JS}`,
+    ],
+  },
+  {
+    packages: ["@sveltejs/kit", "svelte"],
+    patterns: [
+      "src/routes/**/*.{svelte,ts,js}",
+      `src/{hooks,hooks.client,hooks.server,service-worker,params/*}.${JS}`,
+    ],
+  },
+  {
+    packages: ["astro"],
+    patterns: [
+      "src/pages/**/*.{astro,md,mdx,ts,js}",
+      `src/{middleware,content.config,content/config}.${JS}`,
+    ],
+  },
+  {
+    packages: ["gatsby"],
+    patterns: [`src/{pages,templates,api}/**/*.${JS}`, `gatsby-*.${JS}`],
+  },
+  {
+    packages: [
+      "@remix-run/react",
+      "@remix-run/dev",
+      "@react-router/dev",
+      "@tanstack/react-start",
+    ],
+    patterns: [
+      `{app,src}/routes/**/*.${JS}`,
+      `{app,src}/{root,routes,router,entry.client,entry.server}.${JS}`,
+    ],
+  },
+  {
+    packages: ["expo-router"],
+    patterns: [`{,src/}app/**/*.${JS}`],
+  },
+  {
+    packages: ["vitepress"],
+    patterns: [`{,*/}.vitepress/{config,config/index,theme/index}.${JS}`],
+  },
+  {
+    packages: ["vite"],
+    patterns: [`src/main.${JS}`],
+  },
+  {
+    packages: ["@angular/core"],
+    patterns: ["src/{main,main.server,polyfills,test}.ts"],
+  },
+];
+
+const REFERENCE_FILES = [
+  "*.config.{js,ts,mjs,cjs,mts,cts}",
+  "wrangler.{toml,json,jsonc}",
+  "index.html",
+  "src/index.html",
+  "public/index.html",
+];
 
 export class EntryPointDetector {
-  private cwd: string;
-  private detectedSourceDirs = new Set<string>();
-  private detectedBuildDirs = new Set<string>();
+  private readonly cwd: string;
+
   constructor(cwd: string = process.cwd()) {
     this.cwd = cwd;
-    this.detectProjectStructure();
   }
-  private detectProjectStructure(): void {
-    try {
-      const dirs = fs
-        .readdirSync(this.cwd, { withFileTypes: true })
-        .filter((dirent) => dirent.isDirectory())
-        .map((dirent) => dirent.name);
 
-      const commonSourceDirs = [
-        "src",
-        "source",
-        "lib",
-        "app",
-        "packages",
-        "modules",
-      ];
-      const commonBuildDirs = [
-        "dist",
-        "build",
-        "out",
-        "output",
-        ".next",
-        ".nuxt",
-        ".output",
-        "bundle",
-        "compiled",
-      ];
-
-      for (const dir of dirs) {
-        if (commonSourceDirs.includes(dir)) {
-          this.detectedSourceDirs.add(dir);
-        }
-        if (commonBuildDirs.includes(dir)) {
-          this.detectedBuildDirs.add(dir);
-        }
-      }
-
-      if (this.detectedSourceDirs.size === 0) {
-        this.detectedSourceDirs.add("src");
-      }
-    } catch (error) {
-      this.detectedSourceDirs.add("src");
-    }
-  }
   async detectEntryPoints(
     customEntries?: string | string[],
   ): Promise<string[]> {
-    const entries: string[] = [];
+    const custom = [customEntries ?? []].flat();
+    const entries = custom
+      .map((entry) => this.resolveExisting(this.cwd, entry))
+      .filter((entry): entry is string => entry !== null);
+    if (entries.length > 0) return [...new Set(entries)];
 
-    if (customEntries) {
-      const custom = Array.isArray(customEntries)
-        ? customEntries
-        : [customEntries];
-      for (const entry of custom) {
-        const resolved = this.resolvePath(entry);
-        if (resolved && fs.existsSync(resolved)) {
-          entries.push(resolved);
-        }
-      }
-      if (entries.length > 0) return entries;
+    for (const directory of [this.cwd, ...findWorkspaceDirectories(this.cwd)]) {
+      const packageJson = readJson(path.join(directory, "package.json"));
+      entries.push(
+        ...this.fromPackageJson(directory, packageJson),
+        ...this.fromTsConfig(directory),
+        ...this.fromCommonNames(directory),
+        ...(await this.fromFrameworks(directory, packageJson)),
+        ...(await this.fromReferences(directory)),
+      );
     }
-
-    await this.detectFromPackageJson(entries);
-    await this.detectFromTsConfig(entries);
-    await this.detectCommonEntryPoints(entries);
-    await this.detectFromFrameworks(entries);
-    await this.detectTestFiles(entries);
-
     return [...new Set(entries)];
   }
 
-  private async detectFromPackageJson(entries: string[]): Promise<void> {
-    const packageJsonPath = path.join(this.cwd, "package.json");
-    if (!fs.existsSync(packageJsonPath)) return;
-
-    try {
-      const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf-8"));
-
-      const fieldsToParse = [
-        "bin",
-        "main",
-        "module",
-        "browser",
-        "exports",
-        "types",
-        "typings",
-      ];
-
-      for (const field of fieldsToParse) {
-        if (packageJson[field]) {
-          this.extractEntriesFromField(packageJson[field], entries);
-        }
+  private fromPackageJson(
+    directory: string,
+    packageJson: Record<string, any> | null,
+  ): string[] {
+    if (!packageJson) return [];
+    const paths: string[] = [];
+    const collect = (value: unknown): void => {
+      if (typeof value === "string") paths.push(value);
+      else if (value && typeof value === "object") {
+        Object.values(value).forEach(collect);
       }
-    } catch (error) {
-      console.warn("Failed to read package.json:", error);
-    }
-  }
-
-  private extractEntriesFromField(field: any, entries: string[]): void {
-    if (typeof field === "string") {
-      const resolved = this.resolveEntry(field);
-      if (resolved) entries.push(resolved);
-    } else if (typeof field === "object" && field !== null) {
-      if (Array.isArray(field)) {
-        for (const item of field) {
-          this.extractEntriesFromField(item, entries);
-        }
-      } else {
-        for (const value of Object.values(field)) {
-          this.extractEntriesFromField(value, entries);
-        }
-      }
-    }
-  }
-
-  private resolveEntry(filePath: string): string | null {
-    const resolved = this.resolvePath(filePath);
-    if (!resolved) return null;
-
-    if (this.isBuildPath(resolved)) {
-      const sourcePath = this.findSourceFile(resolved);
-      return sourcePath || null;
-    }
-    return resolved;
-  }
-
-  private async detectFromTsConfig(entries: string[]): Promise<void> {
-    const tsConfigPath = path.join(this.cwd, "tsconfig.json");
-    if (!fs.existsSync(tsConfigPath)) return;
-
-    try {
-      const tsConfig = JSON.parse(fs.readFileSync(tsConfigPath, "utf-8"));
-
-      if (tsConfig.files) {
-        for (const file of tsConfig.files) {
-          const resolved = this.resolvePath(file);
-          if (resolved && fs.existsSync(resolved)) {
-            entries.push(resolved);
-          }
-        }
-      }
-
-      if (tsConfig.include) {
-        for (const pattern of tsConfig.include) {
-          const files = await fg(pattern, {
-            cwd: this.cwd,
-            absolute: true,
-            ignore: this.getIgnorePatterns(),
-          });
-          entries.push(...files.slice(0, 5));
-        }
-      }
-    } catch (error) {
-      return;
-    }
-  }
-
-  private async detectCommonEntryPoints(entries: string[]): Promise<void> {
-    const entryFileNames = [
-      "index",
-      "main",
-      "app",
-      "server",
-      "client",
-      "entry",
-      "start",
-    ];
-    const extensions = ["ts", "tsx", "js", "jsx", "mjs", "cjs"];
-
-    for (const sourceDir of this.detectedSourceDirs) {
-      for (const fileName of entryFileNames) {
-        for (const ext of extensions) {
-          const patterns = [
-            path.join(this.cwd, sourceDir, `${fileName}.${ext}`),
-            path.join(this.cwd, sourceDir, fileName, `index.${ext}`),
-          ];
-
-          for (const pattern of patterns) {
-            if (fs.existsSync(pattern)) {
-              entries.push(pattern);
-              return;
-            }
-          }
-        }
-      }
-    }
-
-    for (const fileName of entryFileNames) {
-      for (const ext of extensions) {
-        const rootFile = path.join(this.cwd, `${fileName}.${ext}`);
-        if (fs.existsSync(rootFile)) {
-          entries.push(rootFile);
-          return;
-        }
-      }
-    }
-  }
-
-  private async detectFromFrameworks(entries: string[]): Promise<void> {
-    const frameworkPatterns: Record<string, string[]> = {
-      nextjs: ["pages/**/*.{ts,tsx,js,jsx}", "app/**/*.{ts,tsx,js,jsx}"],
-      nuxt: ["pages/**/*.vue", "app.vue"],
-      svelte: ["src/routes/**/*.svelte"],
-      astro: ["src/pages/**/*.astro"],
-      gatsby: ["src/pages/**/*.{ts,tsx,js,jsx}"],
-      remix: ["app/routes/**/*.{ts,tsx,js,jsx}", "app/root.tsx"],
-      vite: ["src/main.{ts,tsx,js,jsx}"],
-      angular: ["src/main.ts", "src/app/**/*.ts"],
     };
-
-    for (const [, patterns] of Object.entries(frameworkPatterns)) {
-      const frameworkFiles = await fg(patterns, {
-        cwd: this.cwd,
-        absolute: true,
-        ignore: this.getIgnorePatterns(),
-      });
-
-      if (frameworkFiles.length > 0) {
-        entries.push(...frameworkFiles.slice(0, 10));
-      }
+    for (const field of [
+      "bin",
+      "main",
+      "module",
+      "browser",
+      "exports",
+      "types",
+      "typings",
+      "react-native",
+    ]) {
+      collect(packageJson[field]);
     }
-  }
 
-  private async detectTestFiles(entries: string[]): Promise<void> {
-    const testFiles = await fg(
-      [
-        "**/*.test.{ts,tsx,js,jsx}",
-        "**/*.spec.{ts,tsx,js,jsx}",
-        "**/__tests__/**/*.{ts,tsx,js,jsx}",
-      ],
-      {
-        cwd: this.cwd,
-        absolute: true,
-        ignore: this.getIgnorePatterns(),
-      },
+    const entries = paths.flatMap((entry) =>
+      this.toSourceFiles(directory, entry),
     );
-    entries.push(...testFiles);
-  }
-
-  private getIgnorePatterns(): string[] {
-    const patterns = [
-      "**/node_modules/**",
-      "**/.git/**",
-      "**/.svn/**",
-      "**/.hg/**",
-    ];
-
-    for (const buildDir of this.detectedBuildDirs) {
-      patterns.push(`**/${buildDir}/**`);
-    }
-
-    return patterns;
-  }
-  private resolvePath(relativePath: string): string | null {
-    try {
-      const resolved = path.resolve(this.cwd, relativePath);
-      const normalized = path.normalize(resolved);
-      if (fs.existsSync(normalized)) {
-        return normalized;
+    for (const command of Object.values(packageJson.scripts ?? {})) {
+      for (const token of String(command).split(/[\s"'=;&|()]+/)) {
+        const file = this.resolveScriptToken(directory, token);
+        if (file) entries.push(file);
       }
-      return null;
-    } catch {
+    }
+    return entries;
+  }
+
+  private resolveScriptToken(directory: string, token: string): string | null {
+    if (
+      !token.includes("/") &&
+      !SCRIPT_EXTENSIONS.includes(path.extname(token))
+    ) {
       return null;
     }
+    const resolved = this.resolveExisting(directory, token);
+    return resolved && this.isSource(resolved) && !this.isInBuild(resolved)
+      ? resolved
+      : null;
   }
-  private isBuildPath(filePath: string): boolean {
-    const normalized = path.normalize(filePath);
-    const relativePath = path.relative(this.cwd, normalized);
-    const segments = relativePath.split(path.sep);
 
-    for (const segment of segments) {
-      if (this.detectedBuildDirs.has(segment)) {
-        return true;
-      }
+  private toSourceFiles(directory: string, entry: string): string[] {
+    if (entry.includes("*")) {
+      const pattern = entry.replace(/^\.\//, "").replace(/\*+/g, "**/*");
+      if (BUILD_DIRECTORIES.includes(pattern.split("/")[0])) return [];
+      return fg
+        .sync(pattern, {
+          cwd: directory,
+          absolute: true,
+          ignore: ALWAYS_IGNORED,
+        })
+        .map((file) => path.normalize(file))
+        .filter((file) => this.isSource(file));
     }
 
-    return false;
-  }
-  private findSourceFile(buildPath: string): string | null {
-    const relativePath = path.relative(this.cwd, buildPath);
-    const segments = relativePath.split(path.sep);
-
-    let buildDirIndex = -1;
-    let buildDir = "";
-
-    for (let i = 0; i < segments.length; i++) {
-      if (this.detectedBuildDirs.has(segments[i])) {
-        buildDirIndex = i;
-        buildDir = segments[i];
-        break;
-      }
+    const direct = this.resolveExisting(directory, entry);
+    if (direct && !this.isInBuild(direct)) {
+      return this.isSource(direct) ? [direct] : [];
     }
+    const source = this.findSource(directory, entry);
+    return source ? [source] : [];
+  }
 
-    if (buildDirIndex === -1) return null;
-
-    const pathAfterBuild = segments.slice(buildDirIndex + 1).join(path.sep);
-
-    for (const sourceDir of this.detectedSourceDirs) {
-      const basePath = path.join(sourceDir, pathAfterBuild);
-      const possibleSources = this.generateSourceVariants(basePath);
-
-      for (const sourcePath of possibleSources) {
-        const fullPath = path.join(this.cwd, sourcePath);
-        if (fs.existsSync(fullPath)) {
-          return path.normalize(fullPath);
+  private findSource(directory: string, entry: string): string | null {
+    const segments = path.normalize(entry).split(path.sep).filter(Boolean);
+    for (let skip = 1; skip < segments.length; skip++) {
+      const remainder = segments.slice(skip).join("/");
+      const stem = remainder.replace(/(?:\.d)?\.[cm]?[jt]sx?$/, "");
+      for (const root of [...SOURCE_DIRECTORIES, "."]) {
+        for (const candidate of [stem, `${stem}/index`]) {
+          for (const extension of SCRIPT_EXTENSIONS) {
+            const file = path.join(directory, root, candidate + extension);
+            if (this.isFile(file)) return file;
+          }
         }
       }
     }
-
-    const possibleSources = this.generateSourceVariants(pathAfterBuild);
-    for (const sourcePath of possibleSources) {
-      const fullPath = path.join(this.cwd, sourcePath);
-      if (fs.existsSync(fullPath)) {
-        return path.normalize(fullPath);
-      }
-    }
-
     return null;
   }
 
-  private generateSourceVariants(filePath: string): string[] {
-    const variants: string[] = [];
-    const ext = path.extname(filePath);
-    const baseName = filePath.slice(0, -ext.length);
+  private fromTsConfig(directory: string): string[] {
+    const tsConfig = readJsonWithComments(
+      path.join(directory, "tsconfig.json"),
+    );
+    const listed = [tsConfig?.files ?? [], tsConfig?.include ?? []].flat();
+    return listed
+      .filter((entry) => typeof entry === "string" && !entry.includes("*"))
+      .map((entry) => this.resolveExisting(directory, entry))
+      .filter(
+        (entry): entry is string => entry !== null && this.isSource(entry),
+      );
+  }
 
-    const jsToTsMap: Record<string, string[]> = {
-      ".js": [".tsx", ".ts", ".jsx", ".js"],
-      ".jsx": [".tsx", ".jsx"],
-      ".mjs": [".mts", ".mjs"],
-      ".cjs": [".cts", ".cjs"],
-    };
-
-    if (jsToTsMap[ext]) {
-      for (const newExt of jsToTsMap[ext]) {
-        variants.push(baseName + newExt);
+  private fromCommonNames(directory: string): string[] {
+    for (const sourceDirectory of [...SOURCE_DIRECTORIES, "."]) {
+      for (const name of ENTRY_NAMES) {
+        for (const extension of SCRIPT_EXTENSIONS) {
+          for (const candidate of [
+            path.join(directory, sourceDirectory, `${name}${extension}`),
+            path.join(directory, sourceDirectory, name, `index${extension}`),
+          ]) {
+            if (this.isFile(candidate)) return [candidate];
+          }
+        }
       }
-    } else {
-      variants.push(filePath);
     }
+    return [];
+  }
 
-    return variants;
+  private async fromFrameworks(
+    directory: string,
+    packageJson: Record<string, any> | null,
+  ): Promise<string[]> {
+    const installed = {
+      ...packageJson?.dependencies,
+      ...packageJson?.devDependencies,
+      ...packageJson?.peerDependencies,
+    };
+    const patterns = FRAMEWORKS.filter(
+      ({ packages }) =>
+        packageJson === null || packages.some((name) => name in installed),
+    ).flatMap((framework) => framework.patterns);
+    if (patterns.length === 0) return [];
+
+    const files = await fg(patterns, {
+      cwd: directory,
+      absolute: true,
+      dot: true,
+      ignore: this.ignorePatterns(),
+      suppressErrors: true,
+    });
+    return files.map((file) => path.normalize(file)).sort();
+  }
+
+  private async fromReferences(directory: string): Promise<string[]> {
+    const files = await fg(REFERENCE_FILES, {
+      cwd: directory,
+      absolute: true,
+      ignore: this.ignorePatterns(),
+      suppressErrors: true,
+    });
+    const entries: string[] = [];
+    for (const file of files) {
+      const content = fs.readFileSync(file, "utf-8");
+      for (const match of content.matchAll(
+        /["'`]([^"'`\s]+\.[cm]?[jt]sx?)["'`]/g,
+      )) {
+        const reference = match[1].replace(/^\/+/, "");
+        const resolved = [directory, path.dirname(file)]
+          .map((base) => this.resolveExisting(base, reference))
+          .find((candidate) => candidate !== null);
+        if (resolved && this.isSource(resolved) && !this.isInBuild(resolved)) {
+          entries.push(resolved);
+        }
+      }
+    }
+    return entries;
+  }
+
+  private ignorePatterns(): string[] {
+    return [
+      ...ALWAYS_IGNORED,
+      ...BUILD_DIRECTORIES.map((directory) => `${directory}/**`),
+    ];
+  }
+
+  private resolveExisting(base: string, relativePath: string): string | null {
+    const resolved = path.resolve(base, relativePath);
+    return this.isFile(resolved) ? resolved : null;
+  }
+
+  private isFile(filePath: string): boolean {
+    try {
+      return fs.statSync(filePath).isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  private isSource(filePath: string): boolean {
+    const extension = path.extname(filePath);
+    return (
+      SCRIPT_EXTENSIONS.includes(extension) ||
+      COMPONENT_EXTENSIONS.includes(extension)
+    );
+  }
+
+  private isInBuild(filePath: string): boolean {
+    return path
+      .relative(this.cwd, filePath)
+      .split(path.sep)
+      .some((segment) => BUILD_DIRECTORIES.includes(segment));
   }
 }

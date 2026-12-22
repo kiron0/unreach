@@ -1,6 +1,5 @@
 import type { UnusedType } from "../../../types/index.js";
 import type { DependencyGraph } from "../../graph.js";
-import { normalizeNode } from "../utils.js";
 
 export function findUnusedTypes(
   graph: DependencyGraph,
@@ -9,45 +8,26 @@ export function findUnusedTypes(
   reachableExports: Map<string, Set<string>>,
 ): UnusedType[] {
   const unused: UnusedType[] = [];
-  const nodes = graph.getNodes();
 
-  for (const [file, node] of nodes) {
-    normalizeNode(node);
-    if (!reachableFiles.has(file)) {
-      continue;
-    }
-
-    const usedTypesForFile = usedTypes.get(file) || new Set();
-    const reachableExportsForFile = reachableExports.get(file) || new Set();
-
-    for (const [typeName, typeInfo] of node.types) {
-      if (usedTypesForFile.has(typeName)) {
+  for (const [file, node] of graph.getNodes()) {
+    if (!reachableFiles.has(file) || node.isPartial) continue;
+    for (const [typeName, info] of node.types) {
+      if (
+        usedTypes.get(file)?.has(typeName) ||
+        (info.isExported &&
+          (node.isEntryPoint || reachableExports.get(file)?.has(typeName))) ||
+        node.variableReferences.has(typeName)
+      ) {
         continue;
       }
-
-      if (typeInfo.isExported && reachableExportsForFile.has(typeName)) {
-        continue;
-      }
-
-      if (node.isEntryPoint) {
-        continue;
-      }
-
-      const isReferenced =
-        node.variableReferences.has(typeName) ||
-        node.functionCalls.has(typeName);
-
-      if (!isReferenced) {
-        unused.push({
-          file,
-          typeName,
-          typeKind: typeInfo.kind,
-          line: typeInfo.line,
-          column: typeInfo.column,
-        });
-      }
+      unused.push({
+        file,
+        typeName,
+        typeKind: info.kind,
+        line: info.line,
+        column: info.column,
+      });
     }
   }
-
   return unused;
 }

@@ -11,30 +11,109 @@ import {
 import { EntryPointDetector } from "../lib/entry-points.js";
 import { ResultFormatter } from "../lib/formatter.js";
 import { DependencyGraph } from "../lib/graph.js";
-import type { ScanOptions } from "../types/index.js";
+import type { ScanOptions, ScanResult } from "../types/index.js";
 import { BenchmarkTracker } from "../utils/benchmark.js";
-import { getFormatExtension } from "../utils/export.js";
+import { getFormatExtension, type OutputFormat } from "../utils/export.js";
+import { readJson } from "../utils/json.js";
 import { resolveDirectoryPath } from "../utils/path-utils.js";
 import {
+  stripControlCharacters,
+  withRelativePaths,
+} from "../utils/sanitize.js";
+import {
+  canCheckForUpdates,
   checkForUpdates,
   displayUpdateNotification,
+  type UpdateCheck,
 } from "../utils/version-check.js";
 import { getPackageVersion } from "../utils/version.js";
 import { generateDependencyGraph } from "../utils/visualization.js";
 
-function validateDirectory(
-  dir: string,
-): { path: string; error: null } | { path: null; error: UnreachError } {
-  const targetPath = resolveDirectoryPath(dir);
-  if (!fs.existsSync(targetPath)) {
-    return { path: null, error: UnreachError.directoryNotFound(dir) };
-  }
-  const stats = fs.statSync(targetPath);
-  if (!stats.isDirectory() && !stats.isFile()) {
-    return { path: null, error: UnreachError.notADirectory(dir) };
-  }
-  return { path: targetPath, error: null };
+interface ScanTarget {
+  directory: string;
+  entryFile: string | null;
 }
+
+function resolveTarget(target: string): ScanTarget | UnreachError {
+  const targetPath = resolveDirectoryPath(target);
+  let stats: fs.Stats;
+  try {
+    stats = fs.statSync(targetPath);
+  } catch {
+    return UnreachError.directoryNotFound(target);
+  }
+  if (stats.isDirectory()) return { directory: targetPath, entryFile: null };
+  if (!stats.isFile()) return UnreachError.notADirectory(target);
+
+  let directory = path.dirname(targetPath);
+  while (!fs.existsSync(path.join(directory, "package.json"))) {
+    const parent = path.dirname(directory);
+    if (parent === directory) {
+      return { directory: path.dirname(targetPath), entryFile: targetPath };
+    }
+    directory = parent;
+  }
+  return { directory, entryFile: targetPath };
+}
+
+function countDeclaredPackages(directory: string): number {
+  const packageJson = readJson(path.join(directory, "package.json"));
+  return Object.keys({
+    ...packageJson?.dependencies,
+    ...packageJson?.devDependencies,
+    ...packageJson?.peerDependencies,
+  }).length;
+}
+
+function printEntryPoints(entryPoints: string[], directory: string): void {
+  console.log(
+    chalk.green.bold(`\n📌 Found ${entryPoints.length} entry point(s):`),
+  );
+  for (const entry of entryPoints.slice(0, 20)) {
+    console.log(
+      chalk.gray(
+        `   • ${stripControlCharacters(path.relative(directory, entry))}`,
+      ),
+    );
+  }
+  if (entryPoints.length > 20) {
+    console.log(chalk.gray(`   ... and ${entryPoints.length - 20} more`));
+  }
+}
+
+function writeReports(
+  formatter: ResultFormatter,
+  result: ScanResult,
+  formats: OutputFormat[],
+  options: ScanOptions,
+  directory: string,
+): void {
+  const reportDirectory = options.exportPath
+    ? path.resolve(options.exportPath)
+    : path.join(directory, "reports");
+  fs.mkdirSync(reportDirectory, { recursive: true });
+
+  const suffix = options.history
+    ? `-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, -5)}`
+    : "";
+  const shareable = withRelativePaths(result, directory);
+
+  for (const format of formats) {
+    const filePath = path.join(
+      reportDirectory,
+      `unreach-report${suffix}.${getFormatExtension(format)}`,
+    );
+    fs.writeFileSync(
+      filePath,
+      formatter.formatForExport(shareable, format),
+      "utf-8",
+    );
+    if (!options.quiet) {
+      console.log(chalk.green(`Report written to ${filePath}`));
+    }
+  }
+}
+
 function formatError(error: UnreachError, debug: boolean = false): string {
   let message = `\n${chalk.red.bold("❌ Error:")} ${chalk.red(error.message)}\n`;
   if (error.suggestion) {
@@ -53,282 +132,142 @@ function formatError(error: UnreachError, debug: boolean = false): string {
 }
 export async function runScan(
   options: ScanOptions,
-  isWatchMode: boolean = false,
 ): Promise<void | UnreachError> {
   const debug = options.debug || false;
-  const verbose = options.verbose || false;
-  const cwd = options.cwd || process.cwd();
-  const validation = validateDirectory(cwd);
-  if (validation.error) {
-    return validation.error;
-  }
-  const targetPath = validation.path;
+  const target = resolveTarget(options.cwd || process.cwd());
+  if (isError(target)) return target;
+  const { directory, entryFile } = target;
+
   try {
-    const configLoader = new ConfigLoader(targetPath);
-    let rawConfig: UnreachConfig | null = null;
+    const configLoader = new ConfigLoader(directory);
+    let rawConfig: UnreachConfig | null;
     try {
       rawConfig = configLoader.load(options.noConfig || false);
     } catch (error) {
       if (error instanceof ConfigValidationError) {
-        console.error(chalk.red.bold("\n❌ Configuration Error:"));
-        console.error(chalk.red(error.message));
-        if (error.path) {
-          console.error(
-            chalk.gray(`   File: ${path.relative(targetPath, error.path)}`),
-          );
-        }
-        console.error(
-          chalk.yellow(
-            "\n💡 Suggestion: Fix the configuration file or use --no-config to ignore it.\n",
-          ),
-        );
         return UnreachError.configError(error.message);
       }
       throw error;
     }
     const config = configLoader.mergeWithDefaults(rawConfig);
+    options.watchRateLimit = config.watchRateLimit;
 
-    if (options.watch) {
-      (options as any).watchRateLimit = config.watchRateLimit;
-    }
-
-    const hasExport = options.export !== undefined;
-    const showProgress = !options.quiet && !hasExport && !options.noProgress;
-
+    const formats = [options.export ?? []].flat();
+    const isVerboseOutput = !options.quiet && formats.length === 0;
+    const showProgress = isVerboseOutput && !options.noProgress;
     const benchmark = options.benchmark ? new BenchmarkTracker() : null;
 
-    if (!options.quiet && !hasExport) {
+    if (isVerboseOutput) {
       console.log(chalk.cyan.bold("🔍 Scanning codebase..."));
       if (rawConfig) {
         console.log(chalk.gray("   Using configuration file"));
       }
     }
-    const graph = new DependencyGraph(targetPath, config);
-    const entryDetector = new EntryPointDetector(targetPath);
 
-    if (benchmark) {
-      benchmark.startParse();
+    const requestedEntries = options.entry
+      ? [options.entry].flat()
+      : entryFile
+        ? [entryFile]
+        : (config.entryPoints ?? []);
+    for (const entry of requestedEntries) {
+      if (!fs.existsSync(path.resolve(directory, entry))) {
+        return UnreachError.entryPointNotFound(entry);
+      }
     }
 
-    const configEntryPoints = (config.entryPoints || []).map((ep) =>
-      path.isAbsolute(ep) ? ep : path.resolve(targetPath, ep),
+    benchmark?.startParse();
+    const entryPoints = await new EntryPointDetector(
+      directory,
+    ).detectEntryPoints(requestedEntries);
+    const graph = new DependencyGraph(directory, config);
+    await graph.build(
+      entryPoints,
+      showProgress,
+      options.noIncremental !== true,
+      options.verbose || false,
     );
-    const cliEntryPoints = options.entry
-      ? Array.isArray(options.entry)
-        ? options.entry.map((ep) =>
-            path.isAbsolute(ep) ? ep : path.resolve(targetPath, ep),
-          )
-        : [
-            path.isAbsolute(options.entry)
-              ? options.entry
-              : path.resolve(targetPath, options.entry),
-          ]
-      : [];
-    const mergedEntryPoints =
-      cliEntryPoints.length > 0
-        ? cliEntryPoints
-        : configEntryPoints.length > 0
-          ? configEntryPoints
-          : undefined;
-
-    const entryPoints =
-      await entryDetector.detectEntryPoints(mergedEntryPoints);
-    if (options.entry) {
-      const customEntries = Array.isArray(options.entry)
-        ? options.entry
-        : [options.entry];
-      for (const entry of customEntries) {
-        const entryPath = path.resolve(targetPath, entry);
-        if (!fs.existsSync(entryPath)) {
-          return UnreachError.entryPointNotFound(entry);
-        }
-      }
-    }
-    const useIncremental = options.noIncremental !== true;
-    await graph.build(entryPoints, showProgress, useIncremental, verbose);
-
     const nodeCount = graph.getNodes().size;
-    if (benchmark) {
-      const cache = graph.getCache();
-      const oldCache = cache.loadCache();
-      let cacheHits = 0;
-      let cacheMisses = 0;
+    const { hits, misses } = graph.getCacheStats();
+    benchmark?.endParse(nodeCount, hits, misses);
 
-      if (useIncremental && oldCache.size > 0) {
-        const currentFiles = new Set(Array.from(graph.getNodes().keys()));
-        for (const [file] of oldCache) {
-          if (currentFiles.has(file)) {
-            cacheHits++;
-          }
-        }
-        cacheMisses = nodeCount - cacheHits;
-      } else {
-        cacheMisses = nodeCount;
-      }
-
-      benchmark.endParse(nodeCount, cacheHits, cacheMisses);
-    }
-
-    if (!options.quiet && !hasExport) {
-      if (entryPoints.length === 0) {
+    if (entryPoints.length === 0 && nodeCount > 0) {
+      graph.markUnimportedAsEntryPoints();
+      if (!options.quiet) {
         console.warn(
-          chalk.yellow("⚠️  Warning:") +
-            chalk.yellow(" No entry points found. Using default patterns..."),
+          chalk.yellow(
+            "\n⚠️  No entry points found. Treating every file that nothing imports as an entry point, so unused files are not reported. Pass --entry to fix this.",
+          ),
         );
-      } else {
-        console.log("");
-        console.log(
-          chalk.green.bold(`📌 Found ${entryPoints.length} entry point(s):`),
-        );
-        for (const entry of entryPoints) {
-          console.log(chalk.gray(`   • ${path.relative(targetPath, entry)}`));
-        }
       }
     }
-    if (!showProgress && !options.quiet && !hasExport) {
+
+    if (isVerboseOutput) {
+      if (entryPoints.length > 0) printEntryPoints(entryPoints, directory);
       console.log(
         chalk.gray(`   Analyzed ${chalk.white.bold(nodeCount)} file(s)\n`),
       );
-    } else if (showProgress && !options.quiet && !hasExport) {
-      console.log("");
-    }
-    if (!options.quiet && !hasExport) {
       console.log(chalk.blue("🔬 Analyzing reachability..."));
     }
 
-    if (benchmark) {
-      benchmark.startAnalysis();
-    }
-
-    const analyzer = new ReachabilityAnalyzer(graph, targetPath, config);
+    benchmark?.startAnalysis();
+    const analyzer = new ReachabilityAnalyzer(graph, directory, config);
     const result = analyzer.analyze();
+    benchmark?.endAnalysis();
 
-    if (benchmark) {
-      benchmark.endAnalysis();
-    }
+    if (isVerboseOutput) console.log(chalk.gray("   Analysis complete\n"));
 
-    analyzer.clearMemory();
-    graph.clearMemory();
-
-    if (!options.quiet && !hasExport) {
-      console.log(chalk.gray("   Analysis complete\n"));
-    }
     const formatter = new ResultFormatter();
-    const formats = options.export
-      ? Array.isArray(options.export)
-        ? options.export
-        : [options.export]
-      : [];
-
     if (formats.length > 0) {
-      const targetDir = options.exportPath
-        ? path.resolve(options.exportPath)
-        : path.resolve(targetPath, "reports");
-      if (!fs.existsSync(targetDir)) {
-        fs.mkdirSync(targetDir, { recursive: true });
-      }
-
-      const timestamp = options.history
-        ? new Date().toISOString().replace(/[:.]/g, "-").slice(0, -5)
-        : null;
-
-      for (const format of formats) {
-        const content = formatter.formatForExport(result, format);
-        const ext = getFormatExtension(format);
-        let filename = `unreach-report.${ext}`;
-        if (timestamp) {
-          filename = `unreach-report-${timestamp}.${ext}`;
-        }
-        const filePath = path.join(targetDir, filename);
-
-        try {
-          fs.writeFileSync(filePath, content, "utf-8");
-          if (!options.quiet) {
-            console.log(chalk.green(`Report written to ${filePath}`));
-          }
-        } catch (error) {
-          const errorMessage =
-            error instanceof Error ? error.message : String(error);
-          console.error(
-            chalk.red(`Failed to write report to ${filePath}: ${errorMessage}`),
-          );
-        }
-      }
-    } else {
-      const totalFiles = nodeCount;
-      let totalPackages = 0;
-      try {
-        const packageJsonPath = path.join(targetPath, "package.json");
-        if (fs.existsSync(packageJsonPath)) {
-          const packageJson = JSON.parse(
-            fs.readFileSync(packageJsonPath, "utf-8"),
-          );
-          const dependencies = {
-            ...packageJson.dependencies,
-            ...packageJson.devDependencies,
-            ...packageJson.peerDependencies,
-          };
-          totalPackages = Object.keys(dependencies).length;
-        }
-      } catch {}
-
-      const output = formatter.format(result, undefined, options.groupBy);
-      console.log(output);
-
-      if (options.stats) {
-        const summary = formatter.formatSummary(result, {
-          totalFiles,
-          totalPackages,
-          entryPoints: entryPoints.length,
-        });
-        console.log(summary);
-      }
+      writeReports(formatter, result, formats, options, directory);
+    } else if (!options.quiet) {
+      console.log(formatter.format(result, undefined, options.groupBy));
     }
-    if (options.fix) {
+
+    if (options.stats && !options.quiet) {
       console.log(
+        formatter.formatSummary(result, {
+          totalFiles: nodeCount,
+          totalPackages: countDeclaredPackages(directory),
+          entryPoints: entryPoints.length,
+        }),
+      );
+    }
+
+    if (options.fix) {
+      console.warn(
         chalk.yellow(
-          "\n⚠️  Auto-fix is not yet implemented. Please remove unused code manually.",
+          "\n⚠️  --fix does nothing yet. Remove unused code by hand.",
         ),
       );
     }
 
     if (options.visualize) {
-      const outputPath = path.resolve(targetPath, "unreach-dg.html");
-      try {
-        generateDependencyGraph(graph, outputPath, targetPath);
-        if (!options.quiet) {
-          console.log(
-            chalk.green(`\n📊 Dependency graph written to ${outputPath}`),
-          );
-        }
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error);
-        console.error(
-          chalk.red(`Failed to generate dependency graph: ${errorMessage}`),
+      const outputPath = path.join(directory, "unreach-dg.html");
+      generateDependencyGraph(graph, outputPath, directory);
+      if (!options.quiet) {
+        console.log(
+          chalk.green(`\n📊 Dependency graph written to ${outputPath}`),
         );
       }
     }
 
-    if (benchmark) {
-      const metrics = benchmark.getMetrics();
-      console.log(chalk.cyan(benchmark.formatMetrics(metrics)));
+    analyzer.clearMemory();
+    graph.clearMemory();
+
+    if (benchmark && !options.quiet) {
+      console.log(chalk.cyan(benchmark.formatMetrics(benchmark.getMetrics())));
     }
   } catch (error) {
-    if (error instanceof UnreachError) {
-      return error;
-    }
-    const errorMessage = error instanceof Error ? error.message : String(error);
+    if (error instanceof UnreachError) return error;
     const cause = error instanceof Error ? error : undefined;
-
     if (debug && cause?.stack) {
       console.error(chalk.gray("\n🔍 Debug Stack Trace:\n"));
       console.error(chalk.gray(cause.stack));
     }
-
-    return UnreachError.analysisError(errorMessage, cause);
+    return UnreachError.analysisError(cause?.message ?? String(error), cause);
   }
 }
+
 export async function runWithExit(
   options: ScanOptions & { command?: string },
 ): Promise<void> {
@@ -347,35 +286,31 @@ export async function runWithExit(
     await watcher.start();
     return;
   }
-  if (!options.quiet && !options.debug) {
-    const currentVersion = getPackageVersion();
-    checkForUpdates(currentVersion, "unreach")
-      .then(({ hasUpdate, latestVersion }) => {
-        if (hasUpdate && latestVersion) {
-          displayUpdateNotification(currentVersion, latestVersion, options.cwd);
-        }
-      })
-      .catch(() => {});
+  let update: UpdateCheck | null = null;
+  const currentVersion = getPackageVersion();
+  if (!options.quiet && !options.debug && canCheckForUpdates()) {
+    void checkForUpdates(currentVersion, "unreach", true).then((result) => {
+      update = result;
+    });
   }
 
-  if (options.command === "scan" || !options.command) {
-    const result = await runScan(options);
-    if (isError(result)) {
-      console.error(formatError(result, options.debug));
-      console.error(
-        chalk.gray("\n  If this issue persists, please report it at:"),
-      );
-      console.error(chalk.cyan("  https://github.com/kiron0/unreach/issues\n"));
-      process.exit(1);
-    }
-  } else {
+  const result = await runScan(options);
+  if (isError(result)) {
+    console.error(formatError(result, options.debug));
     console.error(
-      chalk.red.bold(`\n❌ Error: Unknown command: ${options.command}`),
+      chalk.gray("\n  If this issue persists, please report it at:"),
     );
-    console.error(chalk.gray("\n💡 Suggestion:"));
-    console.error(
-      chalk.gray("  Run 'unreach --help' to see all available commands.\n"),
+    console.error(chalk.cyan("  https://github.com/kiron0/unreach/issues\n"));
+    process.exitCode = 1;
+    return;
+  }
+
+  const finished = update as UpdateCheck | null;
+  if (finished?.hasUpdate && finished.latestVersion) {
+    displayUpdateNotification(
+      currentVersion,
+      finished.latestVersion,
+      options.cwd,
     );
-    process.exit(1);
   }
 }

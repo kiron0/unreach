@@ -1,6 +1,6 @@
 import type { UnusedVariable } from "../../../types/index.js";
+import { isComponentFile } from "../../file-kinds.js";
 import type { DependencyGraph } from "../../graph.js";
-import { normalizeNode } from "../utils.js";
 
 export function findUnusedVariables(
   graph: DependencyGraph,
@@ -8,28 +8,25 @@ export function findUnusedVariables(
   reachableVariables: Map<string, Set<string>>,
 ): UnusedVariable[] {
   const unused: UnusedVariable[] = [];
-  const nodes = graph.getNodes();
-  for (const [file, node] of nodes) {
-    normalizeNode(node);
-    if (!reachableFiles.has(file)) {
+
+  for (const [file, node] of graph.getNodes()) {
+    if (!reachableFiles.has(file) || node.isPartial || isComponentFile(file)) {
       continue;
     }
-    const reachableVariablesForFile = reachableVariables.get(file) || new Set();
-    const variableReferences = node.variableReferences || new Set<string>();
-    for (const [varName, varInfo] of node.variables) {
-      if (varInfo.isExported) {
+    for (const [variableName, info] of node.variables) {
+      if (
+        info.isExported ||
+        reachableVariables.get(file)?.has(variableName) ||
+        node.variableReferences.has(variableName)
+      ) {
         continue;
       }
-      if (!reachableVariablesForFile.has(varName)) {
-        if (!variableReferences.has(varName)) {
-          unused.push({
-            file,
-            variableName: varName,
-            line: varInfo.line,
-            column: varInfo.column,
-          });
-        }
-      }
+      unused.push({
+        file,
+        variableName,
+        line: info.line,
+        column: info.column,
+      });
     }
   }
   return unused;

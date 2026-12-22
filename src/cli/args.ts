@@ -1,9 +1,19 @@
 import chalk from "chalk";
-import { Command } from "commander";
+import { Command, InvalidArgumentError, Option } from "commander";
 import type { ScanOptions } from "../types/index.js";
-import { parseOutputFormat } from "../utils/export.js";
+import { findUnknownFormats, parseOutputFormat } from "../utils/export.js";
 import { resolveDirectoryPath } from "../utils/path-utils.js";
 import { getPackageVersion } from "../utils/version.js";
+
+function validateFormats(value: string): string {
+  const unknown = findUnknownFormats(value);
+  if (unknown.length > 0) {
+    throw new InvalidArgumentError(
+      `Unknown format: ${unknown.join(", ")}. Use json, csv, tsv, md, or html.`,
+    );
+  }
+  return value;
+}
 
 export function createCommand(): Command {
   const program = new Command();
@@ -130,6 +140,13 @@ export function createCommand(): Command {
         currentVersion,
         "unreach",
       );
+      if (latestVersion === null) {
+        console.error(
+          chalk.red("\nCould not reach the npm registry. Try again later.\n"),
+        );
+        process.exitCode = 1;
+        return;
+      }
       if (hasUpdate && latestVersion) {
         displayUpdateNotification(currentVersion, latestVersion, cwd);
       } else {
@@ -139,7 +156,6 @@ export function createCommand(): Command {
           ),
         );
       }
-      process.exit(0);
     });
   program
     .command("scan")
@@ -156,7 +172,8 @@ export function createCommand(): Command {
     .option("--fix", "Automatically remove unused code (coming soon)")
     .option(
       "--export [format]",
-      "Write report to unreach-report.{ext} in the given format (json, csv, tsv, markdown, html). Multiple formats can be specified comma-separated (e.g., json,html,markdown)",
+      "Write report to unreach-report.{ext} in the given format (json, csv, tsv, md, html). Multiple formats can be specified comma-separated (e.g., json,html,md)",
+      validateFormats,
     )
     .option(
       "--export-path <dir>",
@@ -174,7 +191,7 @@ export function createCommand(): Command {
     )
     .option(
       "--visualize",
-      "Generate an interactive dependency graph visualization (dependency-graph.html)",
+      "Generate an interactive dependency graph visualization (unreach-dg.html)",
     )
     .option(
       "--benchmark",
@@ -188,10 +205,10 @@ export function createCommand(): Command {
       "--debug",
       "Enable debug mode with stack traces and detailed error information",
     )
-    .option(
-      "--group-by <type>",
-      "Group output by 'type' or 'file' (default: type)",
-      "type",
+    .addOption(
+      new Option("--group-by <type>", "Group output by type or file")
+        .choices(["type", "file"])
+        .default("type"),
     )
     .option("--interactive", "Show interactive menu to configure scan options")
     .option(
@@ -207,15 +224,6 @@ export function createCommand(): Command {
 }
 export function parseArgs(): ScanOptions & { command?: string } {
   const program = createCommand();
-  program.exitOverride((err) => {
-    if (
-      err.code === "commander.help" ||
-      err.code === "commander.helpDisplayed"
-    ) {
-      process.exit(0);
-    }
-    throw err;
-  });
   program.parse();
   const command = program.args[0] || "scan";
   const activeCommand =
@@ -234,7 +242,6 @@ export function parseArgs(): ScanOptions & { command?: string } {
     directory = program.args[1];
   }
   const groupBy = options.groupBy === "file" ? "file" : "type";
-  const noConfigPassed = process.argv.includes("--no-config");
 
   let entry: string | string[] | undefined = options.entry;
   if (entry && typeof entry === "string") {
@@ -260,9 +267,9 @@ export function parseArgs(): ScanOptions & { command?: string } {
     exportPath: options.exportPath,
     cwd: resolvedDirectory,
     quiet: options.quiet || false,
-    noProgress: options.noProgress !== undefined ? options.noProgress : false,
+    noProgress: options.progress === false,
     history: options.history || false,
-    noIncremental: options.noIncremental || false,
+    noIncremental: options.incremental === false,
     visualize: options.visualize || false,
     benchmark: options.benchmark || false,
     verbose: options.verbose || false,
@@ -270,7 +277,7 @@ export function parseArgs(): ScanOptions & { command?: string } {
     groupBy,
     interactive: options.interactive || false,
     watch: options.watch || false,
-    noConfig: noConfigPassed || false,
+    noConfig: options.config === false,
     stats: options.stats || false,
   };
 }

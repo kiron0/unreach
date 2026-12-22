@@ -5,12 +5,14 @@ export interface UnusedPackage {
 export interface UnusedImport {
   file: string;
   importPath: string;
+  importName?: string;
   line?: number;
   column?: number;
 }
 export interface UnusedExport {
   file: string;
   exportName: string;
+  localName?: string;
   line?: number;
   column?: number;
 }
@@ -90,6 +92,14 @@ export interface ScanOptions {
   watch?: boolean;
   noConfig?: boolean;
   stats?: boolean;
+  watchRateLimit?: number;
+}
+export interface ImportBinding {
+  local: string;
+  imported: string;
+  isType: boolean;
+  line?: number;
+  column?: number;
 }
 export interface ImportInfo {
   path: string;
@@ -98,6 +108,8 @@ export interface ImportInfo {
   isNamespace: boolean;
   isTypeOnly: boolean;
   typeSpecifiers: Set<string>;
+  isDynamic?: boolean;
+  bindings?: ImportBinding[];
   line?: number;
   column?: number;
 }
@@ -136,11 +148,16 @@ export interface DependencyNode {
   functionCalls: Set<string>;
   jsxElements: Set<string>;
   cssClasses: Set<string>;
+  starReExports?: string[];
+  assetReferences?: Set<string>;
+  hasDecorators?: boolean;
+  isPartial?: boolean;
   isEntryPoint: boolean;
 }
 export interface ExportInfo {
   name: string;
   type: "named" | "default" | "namespace";
+  localName?: string;
   line?: number;
   column?: number;
 }

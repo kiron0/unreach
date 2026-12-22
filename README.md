@@ -1,40 +1,55 @@
 # Unreach
 
-**A CLI that deeply analyzes a codebase to find what exists but is truly unused — packages, imports, exports, functions, files, and even configs — with real dependency awareness.**
+Find the code your JavaScript or TypeScript project no longer reaches.
 
-## Quick Start
-
-### Installation
+Unreach starts at your entry points, follows every import, and lists what it never arrives at: files, exports, imports, packages, types, variables, CSS classes, and assets.
 
 ```bash
-# Run with npx (no global install)
 npx unreach@latest scan
-
-# Or install globally
-npm install -g unreach
 ```
 
-### Basic Usage
+```text
+Unused packages: 1
+  - moment (^2.30.1)
+
+Unused exports: 1
+  - formatDate [src/utils/date.ts:18:17]
+
+Unused files: 1
+  - src/legacy/old-tax.ts
+
+Found 3 unused items. Review each one before you remove it.
+```
+
+It never edits your code, and nothing about your project leaves your machine.
+
+## Common options
 
 ```bash
-# Scan current directory
-unreach scan
-
-# Scan with custom entry point(s)
 unreach scan --entry src/index.ts,src/cli.ts
+unreach scan --export json,html
+unreach scan --watch
+```
 
-# Export results
-unreach scan --export json
+## Configuration
+
+Create `unreach.config.js` next to your `package.json`:
+
+```js
+export default {
+  entryPoints: ["src/index.ts"],
+  ignore: {
+    packages: ["pg"],
+  },
+};
 ```
 
 ## Documentation
 
-For complete documentation, examples, and advanced features, visit **[unreach.js.org](https://unreach.js.org)**
+[unreach.js.org](https://unreach.js.org)
+
+Requires Node.js 20.12 or newer.
 
 ## License
 
 MIT
-
----
-
-_"Unreach: Find what you can delete without breaking your project."_

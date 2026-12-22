@@ -2,11 +2,13 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import type { DependencyNode } from "../types/index.js";
+import { getPackageVersion } from "../utils/version.js";
 
 export interface FileMetadata {
   path: string;
   hash: string;
   mtime: number;
+  ctime?: number;
   size: number;
 }
 
@@ -14,86 +16,69 @@ export interface CachedAST {
   node: DependencyNode;
   hash: string;
   timestamp: number;
+  version?: string;
+}
+
+const CACHE_FORMAT = 2;
+const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_CACHE_BYTES = 100 * 1024 * 1024;
+
+function serializeCollections(_key: string, value: unknown): unknown {
+  if (value instanceof Map) return Object.fromEntries(value);
+  if (value instanceof Set) return Array.from(value);
+  return value;
 }
 
 export class AnalysisCache {
-  private cacheDir: string;
-  private cacheFile: string;
-  private astCacheDir: string;
-  private maxCacheSize: number = 100 * 1024 * 1024;
+  private readonly cacheDir: string;
+  private readonly cacheFile: string;
+  private readonly astCacheDir: string;
+  private readonly version = `${CACHE_FORMAT}:${getPackageVersion()}`;
 
   constructor(cwd: string) {
     this.cacheDir = path.join(cwd, ".unreach");
     this.cacheFile = path.join(this.cacheDir, "cache.json");
     this.astCacheDir = path.join(this.cacheDir, "asts");
     this.ensureCacheDir();
-    this.ensureGitignore(cwd);
   }
 
   private ensureCacheDir(): void {
-    if (!fs.existsSync(this.cacheDir)) {
-      fs.mkdirSync(this.cacheDir, { recursive: true });
-    }
-    if (!fs.existsSync(this.astCacheDir)) {
+    try {
       fs.mkdirSync(this.astCacheDir, { recursive: true });
-    }
+      const ignoreFile = path.join(this.cacheDir, ".gitignore");
+      if (!fs.existsSync(ignoreFile)) fs.writeFileSync(ignoreFile, "*\n");
+    } catch {}
   }
 
-  private ensureGitignore(cwd: string): void {
-    const gitDir = path.join(cwd, ".git");
-    const gitignorePath = path.join(cwd, ".gitignore");
-
-    if (!fs.existsSync(gitDir)) {
-      return;
-    }
-
-    if (!fs.existsSync(gitignorePath)) {
-      try {
-        fs.writeFileSync(gitignorePath, ".unreach\n", "utf-8");
-      } catch {}
-      return;
-    }
-
-    try {
-      const content = fs.readFileSync(gitignorePath, "utf-8");
-      const lines = content.split(/\r?\n/);
-
-      const hasUnreach = lines.some((line) => {
-        const trimmed = line.trim();
-        return (
-          trimmed === ".unreach" ||
-          trimmed === "/.unreach" ||
-          (trimmed.startsWith("#") === false && trimmed === ".unreach")
-        );
-      });
-
-      if (!hasUnreach) {
-        const trimmed = content.trimEnd();
-        const needsNewline = trimmed.length > 0 && !trimmed.endsWith("\n");
-        const newContent =
-          trimmed + (needsNewline ? "\n\n" : "") + ".unreach\n\n";
-        fs.writeFileSync(gitignorePath, newContent, "utf-8");
-      }
-    } catch {}
+  hashContent(content: string): string {
+    return crypto.createHash("sha256").update(content).digest("hex");
   }
 
   getFileHash(filePath: string): string {
     try {
-      const content = fs.readFileSync(filePath, "utf-8");
-      return crypto.createHash("sha256").update(content).digest("hex");
+      return this.hashContent(fs.readFileSync(filePath, "utf-8"));
     } catch {
       return "";
     }
   }
 
-  getFileMetadata(filePath: string): FileMetadata | null {
+  getFileMetadata(
+    filePath: string,
+    previous?: FileMetadata,
+  ): FileMetadata | null {
     try {
-      const stats = fs.statSync(filePath);
+      const { mtimeMs, ctimeMs, size } = fs.statSync(filePath);
+      const isUntouched =
+        previous !== undefined &&
+        previous.mtime === mtimeMs &&
+        previous.ctime === ctimeMs &&
+        previous.size === size;
       return {
         path: filePath,
-        hash: this.getFileHash(filePath),
-        mtime: stats.mtimeMs,
-        size: stats.size,
+        hash: isUntouched ? previous.hash : this.getFileHash(filePath),
+        mtime: mtimeMs,
+        ctime: ctimeMs,
+        size,
       };
     } catch {
       return null;
@@ -101,27 +86,28 @@ export class AnalysisCache {
   }
 
   loadCache(): Map<string, FileMetadata> {
-    if (!fs.existsSync(this.cacheFile)) {
-      return new Map();
-    }
-
     try {
       const data = JSON.parse(fs.readFileSync(this.cacheFile, "utf-8"));
-      const cache = new Map<string, FileMetadata>();
-      for (const [key, value] of data) {
-        cache.set(key, value as FileMetadata);
+      if (data?.version !== this.version || !Array.isArray(data.files)) {
+        return new Map();
       }
-      return cache;
+      return new Map(data.files);
     } catch {
       return new Map();
     }
   }
 
   saveCache(cache: Map<string, FileMetadata>): void {
+    const temporaryFile = `${this.cacheFile}.${process.pid}.tmp`;
     try {
-      const data = Array.from(cache.entries());
-      fs.writeFileSync(this.cacheFile, JSON.stringify(data, null, 2));
-    } catch (error) {}
+      fs.writeFileSync(
+        temporaryFile,
+        JSON.stringify({ version: this.version, files: Array.from(cache) }),
+      );
+      fs.renameSync(temporaryFile, this.cacheFile);
+    } catch {
+      fs.rmSync(temporaryFile, { force: true });
+    }
   }
 
   getChangedFiles(
@@ -136,29 +122,19 @@ export class AnalysisCache {
     const changed: string[] = [];
     const newFiles: string[] = [];
     const unchanged: string[] = [];
-    const deleted: string[] = [];
-
     const currentFileSet = new Set(currentFiles);
-    const oldFileSet = new Set(oldCache.keys());
-
-    for (const oldFile of oldFileSet) {
-      if (!currentFileSet.has(oldFile)) {
-        deleted.push(oldFile);
-      }
-    }
+    const deleted = Array.from(oldCache.keys()).filter(
+      (file) => !currentFileSet.has(file),
+    );
 
     for (const file of currentFiles) {
-      const currentMeta = this.getFileMetadata(file);
-      if (!currentMeta) continue;
+      const previous = oldCache.get(file);
+      const current = this.getFileMetadata(file, previous);
+      if (!current) continue;
 
-      const oldMeta = oldCache.get(file);
-
-      if (!oldMeta) {
+      if (!previous) {
         newFiles.push(file);
-      } else if (
-        oldMeta.hash !== currentMeta.hash ||
-        oldMeta.mtime !== currentMeta.mtime
-      ) {
+      } else if (previous.hash !== current.hash) {
         changed.push(file);
       } else {
         unchanged.push(file);
@@ -170,31 +146,26 @@ export class AnalysisCache {
 
   getASTCachePath(filePath: string): string {
     const hash = crypto
-      .createHash("md5")
+      .createHash("sha256")
       .update(filePath)
       .digest("hex")
-      .substring(0, 16);
+      .substring(0, 32);
     return path.join(this.astCacheDir, `${hash}.json`);
   }
 
   loadCachedAST(filePath: string, currentHash: string): DependencyNode | null {
     try {
-      const cachePath = this.getASTCachePath(filePath);
-      if (!fs.existsSync(cachePath)) {
+      const cached: CachedAST = JSON.parse(
+        fs.readFileSync(this.getASTCachePath(filePath), "utf-8"),
+      );
+      if (
+        cached.version !== this.version ||
+        cached.hash !== currentHash ||
+        cached.node.file !== filePath ||
+        Date.now() - cached.timestamp > MAX_AGE_MS
+      ) {
         return null;
       }
-
-      const cached: CachedAST = JSON.parse(fs.readFileSync(cachePath, "utf-8"));
-
-      if (cached.hash !== currentHash) {
-        return null;
-      }
-
-      const maxAge = 7 * 24 * 60 * 60 * 1000;
-      if (Date.now() - cached.timestamp > maxAge) {
-        return null;
-      }
-
       return this.normalizeCachedNode(cached.node);
     } catch {
       return null;
@@ -228,6 +199,7 @@ export class AnalysisCache {
               {
                 ...value,
                 specifiers: ensureSet(value?.specifiers),
+                bindings: value?.bindings ?? [],
                 typeSpecifiers: ensureSet(value?.typeSpecifiers),
               },
             ],
@@ -259,61 +231,52 @@ export class AnalysisCache {
       functionCalls,
       jsxElements,
       cssClasses,
-      isEntryPoint: node.isEntryPoint || false,
+      starReExports: node.starReExports ?? [],
+      assetReferences: ensureSet(node.assetReferences),
+      hasDecorators: node.hasDecorators ?? false,
+      isPartial: node.isPartial ?? false,
+      isEntryPoint: false,
     };
   }
 
   saveCachedAST(filePath: string, node: DependencyNode, hash: string): void {
+    const cached: CachedAST = {
+      version: this.version,
+      node,
+      hash,
+      timestamp: Date.now(),
+    };
     try {
-      const cacheSize = this.getCacheSize();
-      if (cacheSize > this.maxCacheSize) {
-        this.cleanOldASTCache();
-      }
-
-      const cachePath = this.getASTCachePath(filePath);
-      const cached: CachedAST = {
-        node,
-        hash,
-        timestamp: Date.now(),
-      };
-
-      fs.writeFileSync(cachePath, JSON.stringify(cached), "utf-8");
+      fs.writeFileSync(
+        this.getASTCachePath(filePath),
+        JSON.stringify(cached, serializeCollections),
+        "utf-8",
+      );
     } catch {}
   }
 
-  private getCacheSize(): number {
+  prune(activeFiles: Iterable<string>): void {
     try {
-      let totalSize = 0;
-      const files = fs.readdirSync(this.astCacheDir);
-      for (const file of files) {
-        const filePath = path.join(this.astCacheDir, file);
-        const stats = fs.statSync(filePath);
-        totalSize += stats.size;
-      }
-      return totalSize;
-    } catch {
-      return 0;
-    }
-  }
+      const active = new Set<string>();
+      for (const file of activeFiles) active.add(this.getASTCachePath(file));
 
-  private cleanOldASTCache(): void {
-    try {
-      const files = fs.readdirSync(this.astCacheDir);
-      const fileStats: Array<{ path: string; mtime: number }> = [];
-
-      for (const file of files) {
-        const filePath = path.join(this.astCacheDir, file);
-        const stats = fs.statSync(filePath);
-        fileStats.push({ path: filePath, mtime: stats.mtimeMs });
+      const entries: Array<{ path: string; mtime: number; size: number }> = [];
+      for (const name of fs.readdirSync(this.astCacheDir)) {
+        const entryPath = path.join(this.astCacheDir, name);
+        if (!active.has(entryPath)) {
+          fs.rmSync(entryPath, { force: true });
+          continue;
+        }
+        const { mtimeMs, size } = fs.statSync(entryPath);
+        entries.push({ path: entryPath, mtime: mtimeMs, size });
       }
 
-      fileStats.sort((a, b) => a.mtime - b.mtime);
-
-      const toRemove = Math.floor(fileStats.length * 0.25);
-      for (let i = 0; i < toRemove; i++) {
-        try {
-          fs.unlinkSync(fileStats[i].path);
-        } catch {}
+      let total = entries.reduce((sum, entry) => sum + entry.size, 0);
+      entries.sort((a, b) => a.mtime - b.mtime);
+      for (const entry of entries) {
+        if (total <= MAX_CACHE_BYTES) break;
+        fs.rmSync(entry.path, { force: true });
+        total -= entry.size;
       }
     } catch {}
   }

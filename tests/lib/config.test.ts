@@ -51,12 +51,43 @@ describe("ConfigLoader", () => {
       expect(config?.entryPoints).toContain("src/index.ts");
     });
 
-    it("should return null for invalid JavaScript", () => {
+    it("should reject a config file that cannot be loaded", () => {
       const configPath = path.join(tempDir, "unreach.config.js");
       fs.writeFileSync(configPath, "invalid javascript syntax {");
 
-      const config = loader.load();
-      expect(config).toBeNull();
+      expect(() => loader.load()).toThrow(/Could not load unreach\.config\.js/);
+    });
+
+    it("should load export default in a type: module project", () => {
+      fs.writeFileSync(
+        path.join(tempDir, "package.json"),
+        JSON.stringify({ type: "module" }),
+      );
+      fs.writeFileSync(
+        path.join(tempDir, "unreach.config.js"),
+        'export default { entryPoints: ["src/a.ts"] };',
+      );
+      expect(loader.load()?.entryPoints).toEqual(["src/a.ts"]);
+    });
+
+    it("should load module.exports in a type: module project", () => {
+      fs.writeFileSync(
+        path.join(tempDir, "package.json"),
+        JSON.stringify({ type: "module" }),
+      );
+      fs.writeFileSync(
+        path.join(tempDir, "unreach.config.js"),
+        'module.exports = { entryPoints: ["src/a.ts"] };',
+      );
+      expect(loader.load()?.entryPoints).toEqual(["src/a.ts"]);
+    });
+
+    it("should load a TypeScript config without ts-node", () => {
+      fs.writeFileSync(
+        path.join(tempDir, "unreach.config.ts"),
+        'const config: { entryPoints: string[] } = { entryPoints: ["src/a.ts"] };\nexport default config;',
+      );
+      expect(loader.load()?.entryPoints).toEqual(["src/a.ts"]);
     });
 
     it("should handle empty config file", () => {
